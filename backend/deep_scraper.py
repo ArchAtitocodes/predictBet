@@ -69,17 +69,62 @@ All clients use the shared SQLite cache with configurable TTL.
 
 from __future__ import annotations
 
-from typing import Any, Optional
-
+from typing import Any, Dict, List, Optional, Tuple
+import concurrent.futures
 import json
+import logging
 import math
 import os
 import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode, parse_qs, urlparse
+
+# ---------------------------------------------------------------------------
+# Fault Tolerance Integration
+# ---------------------------------------------------------------------------
+from fault_tolerance import (
+    retry,
+    RetryConfig,
+    CircuitBreaker,
+    CircuitBreakerOpenError,
+    TTLCache,
+    DataSourceManager,
+    DataProvider,
+    validate_odds_record,
+    validate_batch,
+    IndexedDataStore,
+    safe_ui,
+    render_data_freshness_badge,
+    AllProvidersFailedError,
+    DataValidationError,
+    OddsRecord,
+)
+
+_ft_logger = logging.getLogger("deep_scraper.fault_tolerance")
+if not _ft_logger.handlers:
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
+    _ft_logger.addHandler(_h)
+_ft_logger.setLevel(logging.INFO)
+
+# Pre-configured circuit breakers (one per data source)
+_cb_betika = CircuitBreaker("betika", failure_threshold=5, reset_timeout=60.0)
+_cb_espn = CircuitBreaker("espn", failure_threshold=5, reset_timeout=45.0)
+_cb_football_data = CircuitBreaker("football_data", failure_threshold=3, reset_timeout=90.0)
+_cb_clubelo = CircuitBreaker("clubelo", failure_threshold=5, reset_timeout=120.0)
+_cb_wikipedia = CircuitBreaker("wikipedia", failure_threshold=5, reset_timeout=60.0)
+_cb_weather = CircuitBreaker("openweathermap", failure_threshold=3, reset_timeout=120.0)
+
+# Default retry configs
+_retry_fast = RetryConfig(max_attempts=3, base_delay=0.3, max_delay=3.0)
+_retry_standard = RetryConfig(max_attempts=3, base_delay=0.5, max_delay=5.0)
+_retry_patient = RetryConfig(max_attempts=4, base_delay=1.0, max_delay=10.0)
+
+# Global fault-tolerant TTL cache for stale fallback
+_ft_cache = TTLCache(default_ttl=600.0, max_size=2000)
 
 # Data Collection
 try:

@@ -656,12 +656,18 @@ class BetikaClient:
         self.available = requests is not None
 
     def _get(self, path: str, params: Optional[dict] = None) -> dict:
+        """HTTP GET with circuit breaker + retry via fault_tolerance."""
         if not self.available:
             raise RuntimeError("'requests' package is not installed.")
         url = f"{self.BASE_URL}{path}"
-        resp = requests.get(url, headers=self.HEADERS, params=params, timeout=15)
-        resp.raise_for_status()
-        return resp.json()
+
+        @retry(_retry_standard)
+        def _do_request():
+            resp = requests.get(url, headers=self.HEADERS, params=params, timeout=15)
+            resp.raise_for_status()
+            return resp.json()
+
+        return _cb_betika.call(_do_request)
 
     def get_upcoming_fixtures(self, page: int = 1, limit: int = 50) -> list[dict]:
         """Get upcoming/prematch fixtures with pagination."""
@@ -854,6 +860,7 @@ class ESPNScraperClient:
     def __init__(self):
         self.available = requests is not None
         self.headers = {"User-Agent": "Mozilla/5.0"}
+        self._cb = _cb_espn
 
     def search_team(self, query: str) -> list[dict]:
         if not self.available:
@@ -861,7 +868,10 @@ class ESPNScraperClient:
         url = "https://site.web.api.espn.com/apis/search/v2"
         params = {"query": query, "limit": 20, "type": "team"}
         try:
-            r = requests.get(url, params=params, headers=self.headers, timeout=10)
+            @retry(_retry_fast)
+            def _do():
+                return requests.get(url, params=params, headers=self.headers, timeout=10)
+            r = self._cb.call(_do)
             if r.status_code != 200:
                 return []
             data = r.json()
@@ -1093,16 +1103,22 @@ class FootballDataClient:
         self.available = bool(self.api_key and requests is not None)
 
     def _get(self, path: str, params: Optional[dict] = None) -> dict:
+        """HTTP GET with circuit breaker + retry via fault_tolerance."""
         if not self.available:
             raise RuntimeError(
                 "No API key configured (set FOOTBALL_DATA_API_KEY) or "
                 "'requests' package is missing."
             )
         headers = {"X-Auth-Token": self.api_key}
-        resp = requests.get(f"{FOOTBALL_DATA_BASE_URL}{path}",
-                            headers=headers, params=params, timeout=15)
-        resp.raise_for_status()
-        return resp.json()
+        full_url = f"{FOOTBALL_DATA_BASE_URL}{path}"
+
+        @retry(_retry_patient)
+        def _do_request():
+            resp = requests.get(full_url, headers=headers, params=params, timeout=15)
+            resp.raise_for_status()
+            return resp.json()
+
+        return _cb_football_data.call(_do_request)
 
     def find_team_id(self, team_name: str) -> Optional[int]:
         data = self._get("/teams", params={"limit": 500})
@@ -1893,13 +1909,18 @@ class WeatherScraper:
         self.api_key = api_key or os.environ.get("OPENWEATHERMAP_API_KEY")
 
     def get_match_weather(self, stadium: str, match_time: str) -> dict:
-        """Fetch weather forecast for stadium."""
+        """Fetch weather forecast for stadium with circuit breaker + retry."""
         if not self.api_key or requests is None:
             return {"error": "No API key configured"}
         try:
             url = "https://api.openweathermap.org/data/2.5/weather"
             params = {"q": stadium, "appid": self.api_key, "units": "metric"}
-            r = requests.get(url, params=params, timeout=10)
+
+            @retry(_retry_fast)
+            def _fetch_weather():
+                return requests.get(url, params=params, timeout=10)
+
+            r = _cb_weather.call(_fetch_weather)
             if r.status_code != 200:
                 return {"error": f"Weather API returned {r.status_code}"}
             data = r.json()
@@ -1911,6 +1932,8 @@ class WeatherScraper:
                 "conditions": data.get("weather", [{}])[0].get("description", ""),
                 "source": "openweathermap",
             }
+        except CircuitBreakerOpenError:
+            return {"error": "Weather source circuit breaker OPEN — temporarily unavailable"}
         except Exception:
             return {"error": "Failed to fetch weather data"}
 
@@ -1949,19 +1972,23 @@ class EloRatingScraper:
         self.sources = ELO_RATING_SOURCES
 
     def get_club_elo(self, team_name: str, form: Optional[TeamForm] = None) -> float:
-        """Fetch ELO from ClubELO API or estimate from TeamForm metrics."""
+        """Fetch ELO from ClubELO API (with circuit breaker) or estimate from TeamForm metrics."""
         if requests is not None:
             clean_name = team_name.replace(" ", "").replace("&", "")
             url = f"http://api.clubelo.com/{clean_name}"
             try:
-                r = requests.get(url, timeout=3)
+                @retry(RetryConfig(max_attempts=2, base_delay=0.2, max_delay=1.0))
+                def _fetch_elo():
+                    return requests.get(url, timeout=3)
+
+                r = _cb_clubelo.call(_fetch_elo)
                 if r.status_code == 200 and len(r.text) > 20:
                     lines = r.text.strip().split("\n")
                     if len(lines) > 1:
                         last_line = lines[-1].split(",")
                         if len(last_line) >= 5:
                             return float(last_line[4])
-            except Exception:
+            except (CircuitBreakerOpenError, Exception):
                 pass
 
         if form is not None and form.matches_played > 0:
@@ -2903,3 +2930,1098 @@ class JSONLinkScraper:
                 return {"error": f"HTTP {resp.status_code}", "source": link_name, "latency_ms": round(latency, 2)}
         except Exception as ex:
             return {"error": str(ex)[:200], "source": link_name}
+
+
+# ===========================================================================
+# DEEP HISTORY SEARCH — Multi-source H2H across 5+ seasons
+# ===========================================================================
+
+@dataclass
+class H2HDeepReport:
+    """Comprehensive head-to-head deep history report."""
+    team_a_name: str
+    team_b_name: str
+    total_matches: int = 0
+    team_a_wins: int = 0
+    team_b_wins: int = 0
+    draws: int = 0
+    team_a_goals: int = 0
+    team_b_goals: int = 0
+    # Home/away splits
+    team_a_home_wins: int = 0
+    team_a_away_wins: int = 0
+    team_b_home_wins: int = 0
+    team_b_away_wins: int = 0
+    # Patterns
+    btts_count: int = 0
+    over_2_5_count: int = 0
+    clean_sheet_a: int = 0
+    clean_sheet_b: int = 0
+    # Streaks
+    current_streak: str = "N/A"
+    longest_streak_a: int = 0
+    longest_streak_b: int = 0
+    # Detailed matches
+    matches: list = field(default_factory=list)
+    sources_used: list = field(default_factory=list)
+    data_quality: str = "unknown"
+    dominance_score: float = 0.0  # positive = team_a dominant, negative = team_b
+
+    @property
+    def btts_rate(self) -> float:
+        return (self.btts_count / self.total_matches * 100) if self.total_matches > 0 else 0.0
+
+    @property
+    def over_2_5_rate(self) -> float:
+        return (self.over_2_5_count / self.total_matches * 100) if self.total_matches > 0 else 0.0
+
+    @property
+    def avg_goals_per_match(self) -> float:
+        return ((self.team_a_goals + self.team_b_goals) / self.total_matches) if self.total_matches > 0 else 0.0
+
+    def summary_text(self) -> str:
+        if self.total_matches == 0:
+            return f"No head-to-head history found between {self.team_a_name} and {self.team_b_name}."
+        dominant = self.team_a_name if self.team_a_wins > self.team_b_wins else (
+            self.team_b_name if self.team_b_wins > self.team_a_wins else "Neither side")
+        return (
+            f"H2H: {self.total_matches} matches | "
+            f"{self.team_a_name} {self.team_a_wins}W-{self.draws}D-{self.team_b_wins}L {self.team_b_name} | "
+            f"Goals: {self.team_a_goals}-{self.team_b_goals} | "
+            f"BTTS: {self.btts_rate:.0f}% | O2.5: {self.over_2_5_rate:.0f}% | "
+            f"Avg goals: {self.avg_goals_per_match:.1f} | "
+            f"Dominance: {dominant} | Streak: {self.current_streak}"
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "team_a": self.team_a_name, "team_b": self.team_b_name,
+            "total_matches": self.total_matches,
+            "team_a_wins": self.team_a_wins, "team_b_wins": self.team_b_wins,
+            "draws": self.draws, "team_a_goals": self.team_a_goals,
+            "team_b_goals": self.team_b_goals,
+            "team_a_home_wins": self.team_a_home_wins,
+            "team_a_away_wins": self.team_a_away_wins,
+            "team_b_home_wins": self.team_b_home_wins,
+            "team_b_away_wins": self.team_b_away_wins,
+            "btts_count": self.btts_count, "btts_rate_pct": round(self.btts_rate, 1),
+            "over_2_5_count": self.over_2_5_count, "over_2_5_rate_pct": round(self.over_2_5_rate, 1),
+            "clean_sheet_a": self.clean_sheet_a, "clean_sheet_b": self.clean_sheet_b,
+            "avg_goals_per_match": round(self.avg_goals_per_match, 2),
+            "current_streak": self.current_streak,
+            "longest_streak_a": self.longest_streak_a,
+            "longest_streak_b": self.longest_streak_b,
+            "dominance_score": round(self.dominance_score, 2),
+            "data_quality": self.data_quality,
+            "sources_used": self.sources_used,
+            "recent_matches": self.matches[-5:],
+            "summary": self.summary_text(),
+        }
+
+
+class DeepHistorySearcher:
+    """Searches across 5+ seasons and multiple sources for deep H2H history.
+
+    Sources:
+      - ESPN schedule API (primary, 5+ years back)
+      - football-data.org (if API key available)
+      - HeadToHeadFetcher (existing 3-4 season search)
+    """
+
+    def __init__(self):
+        self.espn = ESPNScraperClient()
+        self.h2h_fetcher = HeadToHeadFetcher()
+        try:
+            self.fd_client = FootballDataClient()
+        except Exception:
+            self.fd_client = None
+
+    def search(self, team_a_name: str, team_b_name: str,
+               league_slug: str = "eng.1", max_seasons: int = 7) -> H2HDeepReport:
+        """Run deep H2H history search across multiple sources and seasons."""
+        report = H2HDeepReport(team_a_name=team_a_name, team_b_name=team_b_name)
+        all_matches: List[dict] = []
+
+        # --- Source 1: ESPN deep schedule scan (5+ seasons) ---
+        espn_matches = self._search_espn_deep(team_a_name, team_b_name, league_slug, max_seasons)
+        if espn_matches:
+            all_matches.extend(espn_matches)
+            report.sources_used.append("espn")
+
+        # --- Source 2: Existing HeadToHeadFetcher (fallback / supplement) ---
+        try:
+            results_a = self.espn.search_team(team_a_name)
+            results_b = self.espn.search_team(team_b_name)
+            if results_a and results_b:
+                team_a_id = results_a[0]["id"]
+                team_b_id = results_b[0]["id"]
+                h2h_matches = self.h2h_fetcher.get_h2h(team_a_id, team_b_id, league_slug, limit=30)
+                for m in h2h_matches:
+                    all_matches.append(m)
+                if h2h_matches and "h2h_fetcher" not in report.sources_used:
+                    report.sources_used.append("h2h_fetcher")
+        except Exception:
+            pass
+
+        # --- Source 3: football-data.org (if available) ---
+        if self.fd_client and self.fd_client.available:
+            fd_matches = self._search_football_data(team_a_name, team_b_name)
+            if fd_matches:
+                all_matches.extend(fd_matches)
+                report.sources_used.append("football_data_org")
+
+        # --- Deduplicate by date ---
+        unique_matches = self._deduplicate_matches(all_matches)
+        unique_matches.sort(key=lambda x: x.get("date", ""))
+
+        # --- Compute deep statistics ---
+        self._compute_report_stats(report, unique_matches, team_a_name, team_b_name)
+        report.matches = unique_matches
+        report.data_quality = (
+            "high" if report.total_matches >= 10 and len(report.sources_used) >= 2 else
+            "moderate" if report.total_matches >= 5 else
+            "low" if report.total_matches >= 1 else "none"
+        )
+        return report
+
+    def _search_espn_deep(self, team_a_name: str, team_b_name: str,
+                          league_slug: str, max_seasons: int) -> List[dict]:
+        """Scan ESPN schedules for 5+ seasons to find H2H matches."""
+        if not self.espn.available:
+            return []
+
+        results_a = self.espn.search_team(team_a_name)
+        results_b = self.espn.search_team(team_b_name)
+        if not results_a or not results_b:
+            return []
+
+        team_a_id = str(results_a[0]["id"])
+        team_b_id = str(results_b[0]["id"])
+        current_year = datetime.now().year
+        h2h_matches = []
+
+        for offset in range(0, max_seasons):
+            season_year = current_year - offset
+            url = (f"https://site.api.espn.com/apis/site/v2/sports/soccer/"
+                   f"{league_slug}/teams/{team_a_id}/schedule")
+            params = {"season": str(season_year)}
+            try:
+                @retry(RetryConfig(max_attempts=2, base_delay=0.3, max_delay=2.0))
+                def _fetch():
+                    return requests.get(url, params=params,
+                                        headers=self.espn.headers, timeout=10)
+                r = _cb_espn.call(_fetch)
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                for event in data.get("events", []):
+                    comps = event.get("competitions", [])
+                    if not comps:
+                        continue
+                    comp = comps[0]
+                    status = comp.get("status", {}).get("type", {})
+                    if not (status.get("completed") or status.get("state") == "post"):
+                        continue
+                    competitors = comp.get("competitors", [])
+                    if len(competitors) < 2:
+                        continue
+                    c_home = competitors[0] if competitors[0].get("homeAway") == "home" else competitors[1]
+                    c_away = competitors[1] if competitors[0].get("homeAway") == "home" else competitors[0]
+                    ids = {str(c_home.get("id")), str(c_away.get("id"))}
+                    if team_a_id in ids and team_b_id in ids:
+                        try:
+                            hs = int(c_home.get("score", {}).get("value", 0))
+                            aws = int(c_away.get("score", {}).get("value", 0))
+                        except (ValueError, TypeError):
+                            continue
+                        home_name = c_home.get("team", {}).get("displayName", str(c_home.get("id")))
+                        away_name = c_away.get("team", {}).get("displayName", str(c_away.get("id")))
+                        winner = "home" if hs > aws else ("away" if aws > hs else "draw")
+                        h2h_matches.append({
+                            "date": event.get("date", ""),
+                            "home_team": home_name, "away_team": away_name,
+                            "home_score": hs, "away_score": aws,
+                            "winner": winner, "source": "espn",
+                        })
+            except (CircuitBreakerOpenError, Exception):
+                continue
+
+        return h2h_matches
+
+    def _search_football_data(self, team_a_name: str, team_b_name: str) -> List[dict]:
+        """Search football-data.org for H2H matches."""
+        if not self.fd_client or not self.fd_client.available:
+            return []
+        try:
+            team_a_id = self.fd_client.find_team_id(team_a_name)
+            team_b_id = self.fd_client.find_team_id(team_b_name)
+            if not team_a_id:
+                return []
+            data = self.fd_client._get(f"/teams/{team_a_id}/matches",
+                                       params={"status": "FINISHED", "limit": 200})
+            matches = []
+            for m in data.get("matches", []):
+                h_name = m.get("homeTeam", {}).get("name", "")
+                a_name = m.get("awayTeam", {}).get("name", "")
+                h_id = m.get("homeTeam", {}).get("id")
+                a_id = m.get("awayTeam", {}).get("id")
+                if team_b_id and (h_id == team_b_id or a_id == team_b_id):
+                    score = m.get("score", {}).get("fullTime", {})
+                    hg = score.get("home")
+                    ag = score.get("away")
+                    if hg is None or ag is None:
+                        continue
+                    winner = "home" if hg > ag else ("away" if ag > hg else "draw")
+                    matches.append({
+                        "date": m.get("utcDate", ""),
+                        "home_team": h_name, "away_team": a_name,
+                        "home_score": hg, "away_score": ag,
+                        "winner": winner, "source": "football_data_org",
+                    })
+            return matches
+        except Exception:
+            return []
+
+    def _deduplicate_matches(self, matches: List[dict]) -> List[dict]:
+        """Remove duplicate matches by date + teams."""
+        seen = set()
+        unique = []
+        for m in matches:
+            date_str = m.get("date", "")[:10]
+            key = (date_str, frozenset([
+                m.get("home_team", "").lower(),
+                m.get("away_team", "").lower()
+            ]))
+            if key not in seen:
+                seen.add(key)
+                unique.append(m)
+        return unique
+
+    def _compute_report_stats(self, report: H2HDeepReport, matches: List[dict],
+                              team_a_name: str, team_b_name: str) -> None:
+        """Compute all deep statistics from the collected matches."""
+        a_lower = team_a_name.lower()
+        b_lower = team_b_name.lower()
+        report.total_matches = len(matches)
+
+        streak_seq: List[str] = []  # "A", "B", "D"
+        a_streak_max = b_streak_max = 0
+        a_streak_cur = b_streak_cur = 0
+
+        for m in matches:
+            h_lower = m.get("home_team", "").lower()
+            hs = m.get("home_score", 0)
+            aws = m.get("away_score", 0)
+
+            # Determine which side is team A
+            is_a_home = a_lower in h_lower or h_lower in a_lower
+            a_goals = hs if is_a_home else aws
+            b_goals = aws if is_a_home else hs
+
+            report.team_a_goals += a_goals
+            report.team_b_goals += b_goals
+
+            # BTTS / Over 2.5
+            if a_goals >= 1 and b_goals >= 1:
+                report.btts_count += 1
+            if a_goals + b_goals > 2.5:
+                report.over_2_5_count += 1
+            if b_goals == 0:
+                report.clean_sheet_a += 1
+            if a_goals == 0:
+                report.clean_sheet_b += 1
+
+            # W/D/L
+            if a_goals > b_goals:
+                report.team_a_wins += 1
+                streak_seq.append("A")
+                a_streak_cur += 1
+                b_streak_cur = 0
+                a_streak_max = max(a_streak_max, a_streak_cur)
+                if is_a_home:
+                    report.team_a_home_wins += 1
+                else:
+                    report.team_a_away_wins += 1
+            elif b_goals > a_goals:
+                report.team_b_wins += 1
+                streak_seq.append("B")
+                b_streak_cur += 1
+                a_streak_cur = 0
+                b_streak_max = max(b_streak_max, b_streak_cur)
+                if not is_a_home:
+                    report.team_b_home_wins += 1
+                else:
+                    report.team_b_away_wins += 1
+            else:
+                report.draws += 1
+                streak_seq.append("D")
+                a_streak_cur = 0
+                b_streak_cur = 0
+
+        report.longest_streak_a = a_streak_max
+        report.longest_streak_b = b_streak_max
+
+        # Current streak
+        if streak_seq:
+            last = streak_seq[-1]
+            count = 0
+            for s in reversed(streak_seq):
+                if s == last:
+                    count += 1
+                else:
+                    break
+            if last == "A":
+                report.current_streak = f"{team_a_name} W{count}"
+            elif last == "B":
+                report.current_streak = f"{team_b_name} W{count}"
+            else:
+                report.current_streak = f"D{count}"
+
+        # Dominance score: weighted recent results (decay 0.85)
+        if streak_seq:
+            decay = 0.85
+            weighted_sum = 0.0
+            weight_total = 0.0
+            for i, s in enumerate(streak_seq):
+                w = decay ** (len(streak_seq) - 1 - i)
+                if s == "A":
+                    weighted_sum += w
+                elif s == "B":
+                    weighted_sum -= w
+                weight_total += w
+            report.dominance_score = round(weighted_sum / weight_total * 100, 1) if weight_total else 0.0
+
+
+# ===========================================================================
+# CROSS-SOURCE DATA COMPARATOR
+# ===========================================================================
+
+class CrossSourceDataComparator:
+    """Compares and validates team form data across multiple sources.
+
+    Detects discrepancies, computes agreement scores, and returns a
+    consensus form with confidence weights per source.
+    """
+
+    def __init__(self):
+        self.espn = ESPNScraperClient()
+        try:
+            self.fd_client = FootballDataClient()
+        except Exception:
+            self.fd_client = None
+
+    def compare_team_form(self, team_name: str, league_slug: str = "eng.1") -> dict:
+        """Compare team form data from ESPN and football-data.org.
+
+        Returns:
+            {
+                "team_name": str,
+                "sources": [{"name": str, "form": TeamForm, "available": bool}],
+                "agreement_score": float (0-100),
+                "discrepancies": [str],
+                "consensus_form": TeamForm,
+                "data_quality": str,
+            }
+        """
+        sources = []
+        discrepancies = []
+
+        # --- ESPN ---
+        espn_form = self._get_espn_form(team_name, league_slug)
+        sources.append({
+            "name": "espn", "form": espn_form,
+            "available": espn_form is not None and espn_form.matches_played > 0,
+            "weight": 0.6,
+        })
+
+        # --- football-data.org ---
+        fd_form = self._get_fd_form(team_name)
+        sources.append({
+            "name": "football_data", "form": fd_form,
+            "available": fd_form is not None and fd_form.matches_played > 0,
+            "weight": 0.4,
+        })
+
+        available_sources = [s for s in sources if s["available"]]
+
+        if len(available_sources) == 0:
+            return {
+                "team_name": team_name,
+                "sources": [{"name": s["name"], "available": s["available"]} for s in sources],
+                "agreement_score": 0.0,
+                "discrepancies": ["No data sources available"],
+                "consensus_form": None,
+                "data_quality": "none",
+            }
+
+        if len(available_sources) == 1:
+            src = available_sources[0]
+            return {
+                "team_name": team_name,
+                "sources": [{"name": s["name"], "available": s["available"],
+                             "matches_played": s["form"].matches_played if s["form"] else 0}
+                            for s in sources],
+                "agreement_score": 50.0,
+                "discrepancies": ["Only one source available — cannot cross-validate"],
+                "consensus_form": src["form"],
+                "data_quality": "low",
+            }
+
+        # --- Cross-validate ---
+        agreement_score = 100.0
+        forms = [s["form"] for s in available_sources]
+
+        # Check match count discrepancy
+        counts = [f.matches_played for f in forms]
+        if max(counts) > 0 and (max(counts) - min(counts)) / max(counts) > 0.3:
+            details_str = ", ".join(f"{s['name']}={s['form'].matches_played}" for s in available_sources)
+            discrepancies.append(f"Match count discrepancy: {details_str}")
+            agreement_score -= 20.0
+
+        # Check average goals discrepancy
+        avgs_scored = [f.avg_scored for f in forms]
+        if len(avgs_scored) >= 2 and max(avgs_scored) > 0:
+            diff = abs(avgs_scored[0] - avgs_scored[1])
+            if diff > 0.5:
+                discrepancies.append(
+                    f"Avg goals scored discrepancy: {diff:.2f} between sources"
+                )
+                agreement_score -= min(30.0, diff * 20.0)
+
+        avgs_conceded = [f.avg_conceded for f in forms]
+        if len(avgs_conceded) >= 2 and max(avgs_conceded) > 0:
+            diff = abs(avgs_conceded[0] - avgs_conceded[1])
+            if diff > 0.5:
+                discrepancies.append(
+                    f"Avg goals conceded discrepancy: {diff:.2f} between sources"
+                )
+                agreement_score -= min(30.0, diff * 20.0)
+
+        agreement_score = max(0.0, agreement_score)
+
+        # Build consensus form (weighted average)
+        consensus = self._build_consensus(available_sources)
+
+        quality = (
+            "high" if agreement_score >= 80 else
+            "moderate" if agreement_score >= 50 else "low"
+        )
+
+        return {
+            "team_name": team_name,
+            "sources": [{"name": s["name"], "available": s["available"],
+                         "matches_played": s["form"].matches_played if s["form"] else 0}
+                        for s in sources],
+            "agreement_score": round(agreement_score, 1),
+            "discrepancies": discrepancies,
+            "consensus_form": consensus,
+            "data_quality": quality,
+        }
+
+    def _get_espn_form(self, team_name: str, league_slug: str) -> Optional[TeamForm]:
+        try:
+            results = self.espn.search_team(team_name)
+            if not results:
+                return None
+            info = results[0]
+            slug = info.get("league") or league_slug
+            return self.espn.fetch_recent_matches(info["id"], slug, limit=10)
+        except Exception:
+            return None
+
+    def _get_fd_form(self, team_name: str) -> Optional[TeamForm]:
+        if not self.fd_client or not self.fd_client.available:
+            return None
+        try:
+            team_id = self.fd_client.find_team_id(team_name)
+            if not team_id:
+                return None
+            return self.fd_client.recent_results(team_id, limit=10)
+        except Exception:
+            return None
+
+    def _build_consensus(self, sources: List[dict]) -> TeamForm:
+        """Weighted-average consensus form from available sources."""
+        total_weight = sum(s["weight"] for s in sources)
+        weighted_scored = []
+        weighted_conceded = []
+        team_name = sources[0]["form"].team_name
+
+        # Use the source with the most matches as the base length
+        max_matches = max(s["form"].matches_played for s in sources)
+        for i in range(max_matches):
+            ws = wc = wt = 0.0
+            for s in sources:
+                f = s["form"]
+                if i < len(f.goals_scored):
+                    ws += f.goals_scored[i] * s["weight"]
+                    wc += f.goals_conceded[i] * s["weight"]
+                    wt += s["weight"]
+            if wt > 0:
+                weighted_scored.append(round(ws / wt))
+                weighted_conceded.append(round(wc / wt))
+
+        return TeamForm(
+            team_name=team_name,
+            matches_played=len(weighted_scored),
+            goals_scored=weighted_scored,
+            goals_conceded=weighted_conceded,
+        )
+
+
+# ===========================================================================
+# MATCH ANALYSIS REPORT — Deep concrete analysis for each game
+# ===========================================================================
+
+@dataclass
+class MatchAnalysisReport:
+    """Structured concrete analysis report for a single match."""
+    home_team: str
+    away_team: str
+    analysis_timestamp: str = ""
+
+    # Form analysis
+    home_form_momentum: dict = field(default_factory=dict)
+    away_form_momentum: dict = field(default_factory=dict)
+
+    # H2H deep history
+    h2h_report: Optional[dict] = None
+
+    # Model predictions
+    model_result: Optional[dict] = None
+    multi_market: Optional[dict] = None
+
+    # Market comparison
+    market_comparison: Optional[dict] = None
+    odds_consensus: Optional[dict] = None
+
+    # Contextual data
+    team_news_home: list = field(default_factory=list)
+    team_news_away: list = field(default_factory=list)
+    weather: Optional[dict] = None
+    elo_comparison: Optional[dict] = None
+    club_history_home: Optional[dict] = None
+    club_history_away: Optional[dict] = None
+    financial_home: Optional[dict] = None
+    financial_away: Optional[dict] = None
+
+    # Cross-source validation
+    cross_source_home: Optional[dict] = None
+    cross_source_away: Optional[dict] = None
+
+    # Scoring
+    confidence_score: int = 0
+    data_quality: str = "unknown"
+    data_quality_breakdown: dict = field(default_factory=dict)
+    sources_consulted: list = field(default_factory=list)
+    errors_encountered: list = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "home_team": self.home_team,
+            "away_team": self.away_team,
+            "analysis_timestamp": self.analysis_timestamp,
+            "home_form_momentum": self.home_form_momentum,
+            "away_form_momentum": self.away_form_momentum,
+            "h2h_report": self.h2h_report,
+            "model_result": self.model_result,
+            "multi_market": self.multi_market,
+            "market_comparison": self.market_comparison,
+            "odds_consensus": self.odds_consensus,
+            "team_news_home": self.team_news_home,
+            "team_news_away": self.team_news_away,
+            "weather": self.weather,
+            "elo_comparison": self.elo_comparison,
+            "club_history_home": self.club_history_home,
+            "club_history_away": self.club_history_away,
+            "financial_home": self.financial_home,
+            "financial_away": self.financial_away,
+            "cross_source_home": self.cross_source_home,
+            "cross_source_away": self.cross_source_away,
+            "confidence_score": self.confidence_score,
+            "data_quality": self.data_quality,
+            "data_quality_breakdown": self.data_quality_breakdown,
+            "sources_consulted": self.sources_consulted,
+            "errors_encountered": self.errors_encountered[:10],
+        }
+
+
+class DeepMatchAnalyzer:
+    """Runs comprehensive analysis on a match by collecting data from ALL
+    available scrapers in parallel, cross-validating between sources,
+    and producing a concrete MatchAnalysisReport.
+
+    Uses fault_tolerance's circuit breakers to avoid hanging on dead sources
+    and falls back gracefully when sources are unavailable.
+    """
+
+    def __init__(self):
+        self.espn = ESPNScraperClient()
+        self.h2h_searcher = DeepHistorySearcher()
+        self.cross_source = CrossSourceDataComparator()
+        self.momentum_calc = FormMomentumCalculator()
+        self.news_scraper = TeamNewsScraper()
+        self.weather_scraper = WeatherScraper()
+        self.elo_scraper = EloRatingScraper()
+        self.club_history = ClubHistoryScraper()
+        self.multi_market = MultiMarketPredictor()
+
+    def analyze(self, home_team: str, away_team: str,
+                league_slug: str = "eng.1",
+                home_form: Optional[TeamForm] = None,
+                away_form: Optional[TeamForm] = None,
+                odds_home: Optional[float] = None,
+                odds_draw: Optional[float] = None,
+                odds_away: Optional[float] = None) -> MatchAnalysisReport:
+        """Run deep analysis collecting data in parallel from all sources."""
+        report = MatchAnalysisReport(
+            home_team=home_team,
+            away_team=away_team,
+            analysis_timestamp=datetime.now(timezone.utc).isoformat(),
+        )
+
+        # --- Fetch form data if not provided ---
+        if home_form is None or away_form is None:
+            home_form, away_form = self._fetch_team_forms(
+                home_team, away_team, league_slug, report)
+
+        if not home_form or not away_form:
+            report.errors_encountered.append("Could not fetch form for one or both teams")
+            report.data_quality = "insufficient"
+            return report
+
+        # --- Parallel data collection ---
+        tasks = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            # Form momentum
+            tasks["home_momentum"] = executor.submit(
+                self.momentum_calc.calculate, home_form)
+            tasks["away_momentum"] = executor.submit(
+                self.momentum_calc.calculate, away_form)
+
+            # Deep H2H
+            tasks["h2h"] = executor.submit(
+                self.h2h_searcher.search, home_team, away_team, league_slug)
+
+            # Cross-source validation
+            tasks["cross_home"] = executor.submit(
+                self.cross_source.compare_team_form, home_team, league_slug)
+            tasks["cross_away"] = executor.submit(
+                self.cross_source.compare_team_form, away_team, league_slug)
+
+            # Team news
+            tasks["news_home"] = executor.submit(
+                self.news_scraper.get_team_news, home_team)
+            tasks["news_away"] = executor.submit(
+                self.news_scraper.get_team_news, away_team)
+
+            # ELO ratings
+            tasks["elo_home"] = executor.submit(
+                self.elo_scraper.get_club_elo, home_team, home_form)
+            tasks["elo_away"] = executor.submit(
+                self.elo_scraper.get_club_elo, away_team, away_form)
+
+            # Club history
+            tasks["history_home"] = executor.submit(
+                self.club_history.get_club_history, home_team)
+            tasks["history_away"] = executor.submit(
+                self.club_history.get_club_history, away_team)
+
+            # Financial data
+            tasks["fin_home"] = executor.submit(fetch_team_stock_data, home_team)
+            tasks["fin_away"] = executor.submit(fetch_team_stock_data, away_team)
+
+        # --- Collect results ---
+        def _safe_result(key: str, default=None):
+            try:
+                result = tasks[key].result(timeout=15)
+                report.sources_consulted.append(key)
+                return result
+            except Exception as ex:
+                report.errors_encountered.append(f"{key}: {str(ex)[:100]}")
+                return default
+
+        report.home_form_momentum = _safe_result("home_momentum", {})
+        report.away_form_momentum = _safe_result("away_momentum", {})
+
+        h2h = _safe_result("h2h")
+        report.h2h_report = h2h.to_dict() if h2h and hasattr(h2h, "to_dict") else None
+
+        cross_home = _safe_result("cross_home")
+        if cross_home and isinstance(cross_home, dict):
+            cf = cross_home.get("consensus_form")
+            if cf and isinstance(cf, TeamForm):
+                cross_home["consensus_form"] = {"team_name": cf.team_name,
+                    "matches_played": cf.matches_played,
+                    "avg_scored": round(cf.avg_scored, 2),
+                    "avg_conceded": round(cf.avg_conceded, 2)}
+            report.cross_source_home = cross_home
+
+        cross_away = _safe_result("cross_away")
+        if cross_away and isinstance(cross_away, dict):
+            cf = cross_away.get("consensus_form")
+            if cf and isinstance(cf, TeamForm):
+                cross_away["consensus_form"] = {"team_name": cf.team_name,
+                    "matches_played": cf.matches_played,
+                    "avg_scored": round(cf.avg_scored, 2),
+                    "avg_conceded": round(cf.avg_conceded, 2)}
+            report.cross_source_away = cross_away
+
+        report.team_news_home = _safe_result("news_home", [])
+        report.team_news_away = _safe_result("news_away", [])
+
+        elo_h = _safe_result("elo_home", 1500.0)
+        elo_a = _safe_result("elo_away", 1500.0)
+        report.elo_comparison = {
+            "home_elo": elo_h, "away_elo": elo_a,
+            "elo_diff": round(elo_h - elo_a, 1) if elo_h and elo_a else 0,
+            "advantage": home_team if (elo_h or 0) > (elo_a or 0) else away_team,
+        }
+
+        report.club_history_home = _safe_result("history_home")
+        report.club_history_away = _safe_result("history_away")
+        report.financial_home = _safe_result("fin_home")
+        report.financial_away = _safe_result("fin_away")
+
+        # --- Build model ---
+        try:
+            league_home, league_away = self.espn.fetch_league_averages(league_slug)
+            model = build_model(home_form, away_form, league_home, league_away)
+            report.model_result = model.__dict__
+            report.confidence_score = model.confidence_score()
+
+            # Multi-market predictions
+            mm = self.multi_market.predict(model.expected_home_goals, model.expected_away_goals)
+            report.multi_market = mm
+
+            # Market comparison
+            if odds_home and odds_draw and odds_away:
+                report.market_comparison = compare_to_market(
+                    model, odds_home, odds_draw, odds_away)
+
+            report.sources_consulted.append("poisson_model")
+        except Exception as ex:
+            report.errors_encountered.append(f"model_build: {str(ex)[:100]}")
+
+        # --- Weather (if stadium known) ---
+        stadium = None
+        if report.club_history_home and isinstance(report.club_history_home, dict):
+            stadium = report.club_history_home.get("stadium")
+        if stadium:
+            try:
+                report.weather = self.weather_scraper.get_match_weather(stadium, "")
+                report.sources_consulted.append("weather")
+            except Exception:
+                pass
+
+        # --- Data quality breakdown ---
+        checks = {
+            "home_form": home_form.matches_played >= 5,
+            "away_form": away_form.matches_played >= 5,
+            "h2h_history": report.h2h_report is not None and report.h2h_report.get("total_matches", 0) > 0,
+            "cross_validated": (
+                report.cross_source_home is not None
+                and report.cross_source_home.get("agreement_score", 0) > 50
+            ),
+            "elo_available": elo_h != 1500.0 or elo_a != 1500.0,
+            "team_news": len(report.team_news_home) > 0 or len(report.team_news_away) > 0,
+            "model_built": report.model_result is not None,
+            "market_odds": report.market_comparison is not None,
+        }
+        report.data_quality_breakdown = checks
+        score = sum(1 for v in checks.values() if v)
+        report.data_quality = (
+            "excellent" if score >= 7 else
+            "high" if score >= 5 else
+            "moderate" if score >= 3 else "low"
+        )
+
+        return report
+
+    def _fetch_team_forms(self, home_team: str, away_team: str,
+                          league_slug: str, report: MatchAnalysisReport):
+        """Fetch team forms using ESPN with fault tolerance."""
+        home_form = away_form = None
+        try:
+            results_h = self.espn.search_team(home_team)
+            results_a = self.espn.search_team(away_team)
+            if results_h:
+                info = results_h[0]
+                slug = info.get("league") or league_slug
+                home_form = self.espn.fetch_recent_matches(info["id"], slug)
+                report.sources_consulted.append("espn_home_form")
+            if results_a:
+                info = results_a[0]
+                slug = info.get("league") or league_slug
+                away_form = self.espn.fetch_recent_matches(info["id"], slug)
+                report.sources_consulted.append("espn_away_form")
+        except Exception as ex:
+            report.errors_encountered.append(f"form_fetch: {str(ex)[:100]}")
+        return home_form, away_form
+
+
+# ===========================================================================
+# FAULT-TOLERANT SCRAPING ORCHESTRATOR
+# ===========================================================================
+
+class FaultTolerantScrapingOrchestrator:
+    """Wraps DataSourceManager from fault_tolerance.py to provide
+    multi-provider fallback for team form data.
+
+    Provider chain: ESPN → football-data.org → Betika
+    If all live providers fail, serves last-known-good cached data.
+    """
+
+    def __init__(self):
+        self._manager = DataSourceManager(cache=_ft_cache)
+        self._espn = ESPNScraperClient()
+        try:
+            self._fd = FootballDataClient()
+        except Exception:
+            self._fd = None
+        self._betika = BetikaClient()
+        self._odds_store = IndexedDataStore(indexed_fields=["odds", "timestamp"])
+
+        # Register providers in priority order
+        self._manager.register(
+            "espn", self._fetch_espn_form,
+            retry_config=_retry_standard,
+            failure_threshold=5, reset_timeout=45.0,
+        )
+        if self._fd and self._fd.available:
+            self._manager.register(
+                "football_data", self._fetch_fd_form,
+                retry_config=_retry_patient,
+                failure_threshold=3, reset_timeout=90.0,
+            )
+
+    def get_team_form(self, team_name: str, league_slug: str = "eng.1",
+                      limit: int = 10) -> Dict[str, Any]:
+        """Fetch team form with automatic provider fallback.
+
+        Returns:
+            {"data": TeamForm, "source": str, "stale": bool}
+        """
+        cache_key = f"form:{team_name.lower()}:{league_slug}:{limit}"
+        try:
+            return self._manager.fetch(
+                cache_key=cache_key,
+                cache_ttl=600.0,
+                team_name=team_name,
+                league_slug=league_slug,
+                limit=limit,
+            )
+        except AllProvidersFailedError:
+            _ft_logger.warning("All providers failed for team form: %s", team_name)
+            return {"data": None, "source": "none", "stale": True}
+
+    def validate_and_store_odds(self, raw_odds: List[dict]) -> Dict[str, Any]:
+        """Validate odds records using fault_tolerance's validate_batch
+        and store valid records in IndexedDataStore."""
+        good, bad = validate_batch(raw_odds)
+
+        for i, rec in enumerate(good):
+            self._odds_store.add(f"{rec.event_id}_{rec.bookmaker}_{i}", rec.__dict__)
+
+        return {
+            "valid_count": len(good),
+            "invalid_count": len(bad),
+            "invalid_reasons": [(r.get("event_id", "?"), reason) for r, reason in bad[:10]],
+            "store_size": len(self._odds_store),
+        }
+
+    def get_best_odds(self, n: int = 5) -> List[dict]:
+        """Get top N best odds from the indexed store."""
+        try:
+            return self._odds_store.top_n("odds", n=n, reverse=True)
+        except (KeyError, Exception):
+            return []
+
+    def get_odds_in_range(self, low: float, high: float) -> List[dict]:
+        """Get odds within a specific range."""
+        try:
+            return self._odds_store.range_query("odds", low, high)
+        except (KeyError, Exception):
+            return []
+
+    def _fetch_espn_form(self, team_name: str, league_slug: str = "eng.1",
+                         limit: int = 10, **kwargs) -> TeamForm:
+        results = self._espn.search_team(team_name)
+        if not results:
+            raise ValueError(f"ESPN: team '{team_name}' not found")
+        info = results[0]
+        slug = info.get("league") or league_slug
+        form = self._espn.fetch_recent_matches(info["id"], slug, limit=limit)
+        if form.matches_played == 0:
+            raise ValueError(f"ESPN: zero matches for '{team_name}'")
+        return form
+
+    def _fetch_fd_form(self, team_name: str, league_slug: str = "eng.1",
+                       limit: int = 10, **kwargs) -> TeamForm:
+        if not self._fd or not self._fd.available:
+            raise RuntimeError("football-data.org client not available")
+        team_id = self._fd.find_team_id(team_name)
+        if not team_id:
+            raise ValueError(f"football-data.org: team '{team_name}' not found")
+        form = self._fd.recent_results(team_id, limit=limit)
+        if form.matches_played == 0:
+            raise ValueError(f"football-data.org: zero matches for '{team_name}'")
+        return form
+
+
+# ===========================================================================
+# RIGOROUS SITE SCRAPER — Parallel batch scraping with validation
+# ===========================================================================
+
+class RigorousSiteScraper:
+    """Scrapes ALL betting sites from football_betting_sites.json
+    in parallel batches with rate limiting, retry, and validation.
+
+    Uses fault_tolerance's validate_odds_record for data quality
+    and IndexedDataStore for efficient querying of results.
+    """
+
+    def __init__(self, sites_json_path: str = _SITES_JSON_PATH,
+                 batch_size: int = 10, delay_between_batches: float = 0.5):
+        self.link_scraper = JSONLinkScraper(sites_json_path)
+        self.cleaner = JSONSiteDataCleaner()
+        self.batch_size = batch_size
+        self.delay = delay_between_batches
+        self._results_store = IndexedDataStore(indexed_fields=["latency_ms", "status_code"])
+
+    def scrape_all(self, limit: Optional[int] = None) -> dict:
+        """Scrape all configured betting sites in parallel batches.
+
+        Args:
+            limit: Max sites to scrape (None = all sites).
+
+        Returns:
+            Full scrape report with cleaned results, consensus odds,
+            data quality assessment, and per-site details.
+        """
+        sites = self.link_scraper.betting_site_registry.get_all_sites()
+        if limit:
+            sites = sites[:limit]
+
+        all_raw_results = []
+        errors = []
+        total_sites = len(sites)
+
+        # Process in batches
+        for batch_start in range(0, total_sites, self.batch_size):
+            batch = sites[batch_start:batch_start + self.batch_size]
+            batch_results = self._scrape_batch(batch)
+            all_raw_results.extend(batch_results)
+
+            # Rate limit between batches
+            if batch_start + self.batch_size < total_sites:
+                time.sleep(self.delay)
+
+        # Clean and aggregate
+        cleaned = self.cleaner.clean_site_scrape_results(all_raw_results)
+
+        # Store in IndexedDataStore for querying
+        for i, result in enumerate(all_raw_results):
+            self._results_store.add(
+                f"site_{i}_{result.get('name', 'unknown')}",
+                {
+                    "name": result.get("name", ""),
+                    "url": result.get("url", ""),
+                    "status": result.get("status", ""),
+                    "status_code": result.get("status_code", 0),
+                    "latency_ms": result.get("latency_ms", 0),
+                    "has_odds": bool(result.get("extracted_odds", {}).get("home")),
+                }
+            )
+
+        # Validate any extracted odds
+        valid_odds_count = 0
+        invalid_odds_count = 0
+        for r in all_raw_results:
+            extracted = r.get("extracted_odds", {})
+            if extracted.get("home") and extracted.get("draw") and extracted.get("away"):
+                try:
+                    validate_odds_record({
+                        "event_id": r.get("name", "site"),
+                        "home_team": "home", "away_team": "away",
+                        "market": "1X2", "selection": "home",
+                        "odds": extracted["home"],
+                        "timestamp": time.time(),
+                        "bookmaker": r.get("name", "unknown"),
+                    })
+                    valid_odds_count += 1
+                except DataValidationError:
+                    invalid_odds_count += 1
+
+        # Also collect API link data
+        api_links = self.link_scraper._extract_code_api_links()
+
+        # Cross-source comparison
+        comparison = self.link_scraper._compare_sources(all_raw_results, cleaned)
+
+        # Fastest responding sites
+        try:
+            fastest = self._results_store.top_n("latency_ms", n=5, reverse=False)
+        except Exception:
+            fastest = []
+
+        return {
+            "total_sites_scraped": total_sites,
+            "successful_connections": cleaned.get("successful_sites", 0),
+            "sites_with_odds": cleaned.get("sites_with_odds", 0),
+            "valid_odds_records": valid_odds_count,
+            "invalid_odds_records": invalid_odds_count,
+            "api_links_discovered": len(api_links),
+            "api_links": api_links[:20],
+            "cleaned_results": cleaned,
+            "comparison": comparison,
+            "fastest_sites": fastest,
+            "errors": errors[:10],
+            "scraped_at": datetime.now(timezone.utc).isoformat(),
+            "batch_size": self.batch_size,
+            "scrape_method": "parallel_batch_with_fault_tolerance",
+        }
+
+    def _scrape_batch(self, batch: List[dict]) -> List[dict]:
+        """Scrape a batch of sites in parallel using ThreadPoolExecutor."""
+        results = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.batch_size) as executor:
+            futures = {}
+            for site in batch:
+                future = executor.submit(self._scrape_single_site, site)
+                futures[future] = site
+
+            for future in concurrent.futures.as_completed(futures, timeout=30):
+                try:
+                    result = future.result(timeout=15)
+                    results.append(result)
+                except Exception as ex:
+                    site = futures[future]
+                    results.append({
+                        "name": site.get("name", "Unknown"),
+                        "url": site.get("url", ""),
+                        "status": "error",
+                        "status_code": 0,
+                        "latency_ms": 0,
+                        "extracted_odds": {},
+                        "error": str(ex)[:200],
+                    })
+        return results
+
+    def _scrape_single_site(self, site: dict) -> dict:
+        """Scrape a single site with retry."""
+        @retry(RetryConfig(max_attempts=2, base_delay=0.3, max_delay=2.0))
+        def _do_scrape():
+            return self.link_scraper._fetch_site_odds(site)
+        try:
+            return _do_scrape()
+        except Exception as ex:
+            return {
+                "name": site.get("name", "Unknown"),
+                "url": site.get("url", ""),
+                "status": "retry_exhausted",
+                "status_code": 0,
+                "latency_ms": 0,
+                "extracted_odds": {},
+                "error": str(ex)[:200],
+            }

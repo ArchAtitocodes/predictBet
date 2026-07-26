@@ -38,11 +38,41 @@ try:
         HeadToHeadFetcher,
         FormMomentumCalculator,
         MultiMarketPredictor,
+        H2HDeepReport,
+        DeepHistorySearcher,
+        CrossSourceDataComparator,
+        MatchAnalysisReport,
+        DeepMatchAnalyzer,
+        FaultTolerantScrapingOrchestrator,
+        RigorousSiteScraper,
     )
     _scraper_available = True
 except Exception as e:
     logger.warning("scraper module could not be fully imported: %s", e)
     _scraper_available = False
+
+# ---------------------------------------------------------------------------
+# fault_tolerance
+# ---------------------------------------------------------------------------
+try:
+    from fault_tolerance import (
+        retry,
+        RetryConfig,
+        CircuitBreaker,
+        CircuitBreakerOpenError,
+        TTLCache,
+        DataSourceManager,
+        DataProvider,
+        validate_odds_record,
+        validate_batch,
+        IndexedDataStore,
+        render_data_freshness_badge,
+        AllProvidersFailedError,
+    )
+    _fault_tolerance_available = True
+except Exception as e:
+    logger.warning("fault_tolerance module could not be imported: %s", e)
+    _fault_tolerance_available = False
 
 # ---------------------------------------------------------------------------
 # intelligence
@@ -141,6 +171,29 @@ if _scraper_available:
         "HeadToHeadFetcher",
         "FormMomentumCalculator",
         "MultiMarketPredictor",
+        "H2HDeepReport",
+        "DeepHistorySearcher",
+        "CrossSourceDataComparator",
+        "MatchAnalysisReport",
+        "DeepMatchAnalyzer",
+        "FaultTolerantScrapingOrchestrator",
+        "RigorousSiteScraper",
+    ]
+
+if _fault_tolerance_available:
+    __all__ += [
+        "retry",
+        "RetryConfig",
+        "CircuitBreaker",
+        "CircuitBreakerOpenError",
+        "TTLCache",
+        "DataSourceManager",
+        "DataProvider",
+        "validate_odds_record",
+        "validate_batch",
+        "IndexedDataStore",
+        "render_data_freshness_badge",
+        "AllProvidersFailedError",
     ]
 
 if _intelligence_available:

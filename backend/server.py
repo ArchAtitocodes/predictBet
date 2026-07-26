@@ -39,6 +39,13 @@ from analytics import (
 )
 from market_pipeline import ResultsSyncer, VersionedPredictionLedger
 from migrations import MigrationRunner
+from deep_scraper import (
+    DeepMatchAnalyzer,
+    DeepHistorySearcher,
+    CrossSourceDataComparator,
+    RigorousSiteScraper,
+    FaultTolerantScrapingOrchestrator,
+)
 
 app = FastAPI(title="PredictBet Engine", version="1.0.0")
 
@@ -487,3 +494,64 @@ def _build_json_response(data: dict) -> JSONResponse:
     parsed = urllib.parse.parse_qs(header_query)
     headers = {"X-Source": parsed.get("source", [""])[0]}
     return JSONResponse(content=data, headers=headers)
+
+
+@app.get("/api/deep-analysis")
+def deep_analysis(
+    home: str = "",
+    away: str = "",
+    league: str = "eng.1",
+    odds_home: Optional[float] = None,
+    odds_draw: Optional[float] = None,
+    odds_away: Optional[float] = None,
+):
+    """Run comprehensive fault-tolerant deep analysis on a match."""
+    if not home or not away:
+        raise HTTPException(status_code=400, detail="Both 'home' and 'away' team names are required")
+    try:
+        analyzer = DeepMatchAnalyzer()
+        report = analyzer.analyze(
+            home_team=home, away_team=away, league_slug=league,
+            odds_home=odds_home, odds_draw=odds_draw, odds_away=odds_away
+        )
+        return {"status": "success", "report": report.to_dict()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/h2h-deep")
+def h2h_deep(home: str = "", away: str = "", league: str = "eng.1", seasons: int = 7):
+    """Deep multi-source H2H history search across 5+ seasons."""
+    if not home or not away:
+        raise HTTPException(status_code=400, detail="Both 'home' and 'away' team names are required")
+    try:
+        searcher = DeepHistorySearcher()
+        report = searcher.search(team_a_name=home, team_b_name=away, league_slug=league, max_seasons=seasons)
+        return {"status": "success", "data": report.to_dict()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/cross-source")
+def cross_source(team: str = "", league: str = "eng.1"):
+    """Compare team form data across ESPN and football-data.org sources."""
+    if not team:
+        raise HTTPException(status_code=400, detail="Parameter 'team' is required")
+    try:
+        comparator = CrossSourceDataComparator()
+        res = comparator.compare_team_form(team_name=team, league_slug=league)
+        return {"status": "success", "comparison": res}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/scrape-all-sites")
+def scrape_all_sites(limit: Optional[int] = 50, batch_size: int = 10):
+    """Rigorously scrape all betting sites from registry in parallel batches."""
+    try:
+        scraper = RigorousSiteScraper(batch_size=batch_size)
+        report = scraper.scrape_all(limit=limit)
+        return {"status": "success", "scrape_report": report}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+

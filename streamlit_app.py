@@ -48,7 +48,7 @@ if _BACKEND_DIR not in sys.path:
 # ---------------------------------------------------------------------------
 # Backend imports
 # ---------------------------------------------------------------------------
-from backend.scraper import (
+from backend.deep_scraper import (
     BetikaClient,
     ESPNScraperClient,
     WikipediaTeamScraper,
@@ -62,6 +62,13 @@ from backend.scraper import (
     poisson_pmf,
     betting_site_registry,
     fetch_team_stock_data,
+    DeepMatchAnalyzer,
+    DeepHistorySearcher,
+    CrossSourceDataComparator,
+    RigorousSiteScraper,
+    FaultTolerantScrapingOrchestrator,
+    H2HDeepReport,
+    MatchAnalysisReport,
 )
 from backend.analytics import (
     fit_poisson_glm_ratings,
@@ -1929,6 +1936,195 @@ def render_settings():
     """)
 
 
+def render_deep_analysis_view():
+    st.header("🔍 Deep Analysis & Rigorous Scraper")
+    st.caption("Multi-source data collection, fault-tolerant retries, 5+ season H2H deep history, and cross-validation.")
+
+    tab1, tab2, tab3, tab4 = st.tabs([
+        "⚡ Rigorous Game Analysis",
+        "📜 5+ Season H2H History",
+        "⚖️ Cross-Source Validation",
+        "🌐 Betting Site Scraper",
+    ])
+
+    # -----------------------------------------------------------------------
+    # TAB 1: Rigorous Game Analysis
+    # -----------------------------------------------------------------------
+    with tab1:
+        st.subheader("Deep Match Analyzer")
+        c1, c2, c3 = st.columns([2, 2, 1])
+        with c1:
+            home_input = st.text_input("Home Team", value="Arsenal", key="deep_home")
+        with c2:
+            away_input = st.text_input("Away Team", value="Chelsea", key="deep_away")
+        with c3:
+            league_input = st.selectbox("League", ["eng.1", "es.1", "de.1", "it.1", "fr.1"], key="deep_league")
+
+        st.caption("Optional bookmaker odds for market benchmarking:")
+        co1, co2, co3 = st.columns(3)
+        with co1:
+            oh = st.number_input("Home Odds", value=2.10, step=0.05, key="deep_oh")
+        with co2:
+            od = st.number_input("Draw Odds", value=3.40, step=0.05, key="deep_od")
+        with co3:
+            oa = st.number_input("Away Odds", value=3.50, step=0.05, key="deep_oa")
+
+        if st.button("Run Deep Analysis 🚀", type="primary", key="btn_run_deep"):
+            with st.spinner(f"Analyzing {home_input} vs {away_input} across all modules..."):
+                analyzer = DeepMatchAnalyzer()
+                report = analyzer.analyze(
+                    home_team=home_input, away_team=away_input,
+                    league_slug=league_input,
+                    odds_home=oh, odds_draw=od, odds_away=oa,
+                )
+
+            st.success(f"Analysis Complete! Quality: **{report.data_quality.upper()}** | Confidence: **{report.confidence_score}/100**")
+
+            # Metrics row
+            m1, m2, m3, m4 = st.columns(4)
+            with m1:
+                st.metric("Data Quality", report.data_quality.capitalize())
+            with m2:
+                st.metric("Model Confidence", f"{report.confidence_score}%")
+            with m3:
+                st.metric("Sources Consulted", len(report.sources_consulted))
+            with m4:
+                elo_diff = report.elo_comparison.get("elo_diff", 0) if report.elo_comparison else 0
+                st.metric("ELO Differential", f"{elo_diff:+.1f}")
+
+            st.markdown("---")
+
+            # H2H summary card
+            if report.h2h_report:
+                st.subheader("H2H Deep Search Summary")
+                st.info(report.h2h_report.get("summary", "No summary available"))
+
+            # Multi-market predictions
+            if report.multi_market:
+                st.subheader("Multi-Market Model Probabilities")
+                mm_df = pd.DataFrame(report.multi_market).T
+                st.dataframe(mm_df, use_container_width=True)
+
+            # Market comparison
+            if report.market_comparison:
+                st.subheader("Market Benchmark & Value Edges")
+                st.json(report.market_comparison)
+
+            # Data quality breakdown
+            st.subheader("Data Quality Checklist")
+            st.json(report.data_quality_breakdown)
+
+            if report.errors_encountered:
+                with st.expander("Encountered Source Warnings/Errors"):
+                    for err in report.errors_encountered:
+                        st.warning(err)
+
+    # -----------------------------------------------------------------------
+    # TAB 2: 5+ Season H2H History
+    # -----------------------------------------------------------------------
+    with tab2:
+        st.subheader("Deep Head-to-Head History Search")
+        ch1, ch2, ch3 = st.columns([2, 2, 1])
+        with ch1:
+            h2h_a = st.text_input("Team A", value="Liverpool", key="h2h_a")
+        with ch2:
+            h2h_b = st.text_input("Team B", value="Manchester United", key="h2h_b")
+        with ch3:
+            h2h_seasons = st.slider("Max Seasons", 3, 10, 7, key="h2h_seasons")
+
+        if st.button("Search H2H History 🔎", key="btn_search_h2h"):
+            with st.spinner("Searching multi-source archives..."):
+                searcher = DeepHistorySearcher()
+                rep = searcher.search(h2h_a, h2h_b, max_seasons=h2h_seasons)
+
+            if rep.total_matches == 0:
+                st.warning("No head-to-head matches found.")
+            else:
+                st.success(rep.summary_text())
+
+                hm1, hm2, hm3, hm4, hm5 = st.columns(5)
+                with hm1:
+                    st.metric("Total Matches", rep.total_matches)
+                with hm2:
+                    st.metric("BTTS Rate", f"{rep.btts_rate:.0f}%")
+                with hm3:
+                    st.metric("Over 2.5 Rate", f"{rep.over_2_5_rate:.0f}%")
+                with hm4:
+                    st.metric("Avg Goals", f"{rep.avg_goals_per_match:.2f}")
+                with hm5:
+                    st.metric("Dominance Score", f"{rep.dominance_score:+.1f}")
+
+                st.subheader("Recent Encounters")
+                if rep.matches:
+                    m_df = pd.DataFrame(rep.matches)
+                    st.dataframe(m_df, use_container_width=True)
+
+    # -----------------------------------------------------------------------
+    # TAB 3: Cross-Source Form Validation
+    # -----------------------------------------------------------------------
+    with tab3:
+        st.subheader("Cross-Source Team Form Comparator")
+        ct1, ct2 = st.columns([3, 1])
+        with ct1:
+            team_to_compare = st.text_input("Team Name", value="Arsenal", key="comp_team")
+        with ct2:
+            comp_league = st.selectbox("League", ["eng.1", "es.1", "de.1", "it.1", "fr.1"], key="comp_league")
+
+        if st.button("Cross-Validate Form ⚖️", key="btn_cross_val"):
+            with st.spinner("Fetching form from ESPN & football-data.org..."):
+                comparator = CrossSourceDataComparator()
+                comp_res = comparator.compare_team_form(team_to_compare, comp_league)
+
+            st.metric("Agreement Score", f"{comp_res.get('agreement_score', 0)}/100")
+            if comp_res.get("discrepancies"):
+                st.warning("Detected Discrepancies:")
+                for d in comp_res["discrepancies"]:
+                    st.write(f"- {d}")
+            else:
+                st.success("All sources in 100% agreement!")
+
+            st.json(comp_res)
+
+    # -----------------------------------------------------------------------
+    # TAB 4: Betting Site Scraper
+    # -----------------------------------------------------------------------
+    with tab4:
+        st.subheader("Rigorous Betting Site & API Link Scraper")
+        st.caption("Scrapes configured betting sites from registry and code API links using parallel batch execution with fault-tolerant retries.")
+
+        cs1, cs2 = st.columns(2)
+        with cs1:
+            site_limit = st.number_input("Max Sites to Scrape", value=20, min_value=5, max_value=150, step=5, key="site_limit")
+        with cs2:
+            batch_sz = st.slider("Batch Size", 2, 20, 10, key="batch_sz")
+
+        if st.button("Run Full Site Scrape 🌐", key="btn_run_scrape"):
+            with st.spinner("Scraping betting sites with fault-tolerant circuit breakers..."):
+                scraper = RigorousSiteScraper(batch_size=batch_sz)
+                scrape_rep = scraper.scrape_all(limit=int(site_limit))
+
+            st.success(f"Scraped {scrape_rep.get('total_sites_scraped')} sites. Reachable: {scrape_rep.get('successful_connections')}")
+
+            sm1, sm2, sm3, sm4 = st.columns(4)
+            with sm1:
+                st.metric("Total Scraped", scrape_rep.get("total_sites_scraped", 0))
+            with sm2:
+                st.metric("Successful", scrape_rep.get("successful_connections", 0))
+            with sm3:
+                st.metric("With Odds", scrape_rep.get("sites_with_odds", 0))
+            with sm4:
+                st.metric("Valid Records", scrape_rep.get("valid_odds_records", 0))
+
+            st.markdown("---")
+            st.subheader("Scrape Report Summary")
+            st.json({
+                "cleaned_summary": scrape_rep.get("cleaned_results", {}).get("line_shopping"),
+                "consensus_market_prob": scrape_rep.get("cleaned_results", {}).get("consensus_market_prob"),
+                "comparison": scrape_rep.get("comparison"),
+                "fastest_sites": scrape_rep.get("fastest_sites"),
+            })
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -1965,6 +2161,7 @@ def run_app():
                 "Navigation",
                 [
                     "Dashboard",
+                    "Deep Analysis & H2H",
                     "Match Analyzer",
                     "Fixtures",
                     "Team Intel",
@@ -1974,6 +2171,7 @@ def run_app():
                 ],
                 icons=[
                     "speedometer2",
+                    "search",
                     "graph-up-arrow",
                     "calendar-event",
                     "people",
@@ -1995,6 +2193,7 @@ def run_app():
                 "Navigation",
                 [
                     "Dashboard (Value Bets)",
+                    "Deep Analysis & H2H",
                     "Match Analyzer",
                     "Today's Fixtures",
                     "Team Intel",
@@ -2029,7 +2228,7 @@ def run_app():
     page_map = {
         "Dashboard (Value Bets)": "Dashboard (Value Bets)",
         "Dashboard": "Dashboard (Value Bets)",
-        "Match Analyzer": "Match Analyzer",
+        "Deep Analysis & H2H": "Deep Analysis & H2H",
         "Match Analyzer": "Match Analyzer",
         "Fixtures": "Today's Fixtures",
         "Today's Fixtures": "Today's Fixtures",
@@ -2043,6 +2242,8 @@ def run_app():
 
     if target == "Dashboard (Value Bets)":
         render_value_bets_dashboard()
+    elif target == "Deep Analysis & H2H":
+        render_deep_analysis_view()
     elif target == "Match Analyzer":
         render_match_analyzer()
     elif target == "Today's Fixtures":

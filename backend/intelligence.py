@@ -536,7 +536,6 @@ class AggressiveStakeEngine:
 
 
 @dataclass
-@dataclass
 class PredictionCard:
     match_label: str = ""
     match_date: str = ""

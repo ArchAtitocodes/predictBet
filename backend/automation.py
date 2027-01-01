@@ -109,7 +109,7 @@ class AutomationOrchestrator:
         stages: Optional[dict[str, Callable[[dict[str, Any]], Any]]] = None,
         placement_adapter: Optional[LiveBetPlacementAdapter] = None,
     ) -> None:
-        self.stages = stages or {}
+        self.stages = stages if stages is not None else default_stage_adapters()
         self.placement_adapter = placement_adapter or LiveBetPlacementAdapter()
 
     def run(
@@ -211,4 +211,106 @@ def recovery_quick_check(paths: list[str]) -> dict[str, Any]:
     return {
         "status": "ok" if all(value == "ok" for value in checks.values()) else "failed",
         "checks": checks,
+    }
+
+
+def default_stage_adapters() -> dict[str, Callable[[dict[str, Any]], Any]]:
+    """Adapters for real local automation; external data is supplied by context."""
+
+    def ingest(context):
+        from aggressive_scraper import AggressiveMatchIntelCollector
+        home = str(context.get("home", ""))
+        away = str(context.get("away", ""))
+        league = str(context.get("league", "eng.1"))
+        if not home or not away:
+            return {"status": "skipped", "reason": "home/away context missing"}
+        bundle = AggressiveMatchIntelCollector().collect(home, away, league_slug=league)
+        return {"status": "ok", "league_slug": bundle.league_slug}
+
+    def model(context):
+        home_form = context.get("home_form")
+        away_form = context.get("away_form")
+        if home_form is None or away_form is None:
+            return {"status": "skipped", "reason": "verified forms missing"}
+        from deep_scraper import build_model
+        result = build_model(
+            home_form,
+            away_form,
+            float(context.get("league_home", 1.45)),
+            float(context.get("league_away", 1.15)),
+        )
+        return {"status": "ok", "home_win_prob": result.home_win_prob}
+
+    def odds(context):
+        home = str(context.get("home", ""))
+        away = str(context.get("away", ""))
+        if not home or not away:
+            return {"status": "skipped", "reason": "home/away context missing"}
+        from market_pipeline import MultiBookmakerOddsAggregator
+        return {"status": "ok", "best_prices": MultiBookmakerOddsAggregator().best_prices(home, away)}
+
+    def decision(context):
+        if "decision" not in context:
+            return {"status": "skipped", "reason": "decision context missing"}
+        return {"status": "ok", "decision": context["decision"]}
+
+    def settlement(context):
+        if "settlement" not in context:
+            return {"status": "skipped", "reason": "settlement context missing"}
+        return {"status": "ok", "settlement": context["settlement"]}
+
+    def calibration(context):
+        from calibration import CalibrationManager
+        model = str(context.get("calibration_model", "ensemble"))
+        outcome = str(context.get("calibration_outcome", "H"))
+        method = str(context.get("calibration_method", "isotonic"))
+        return {"status": "ok", "calibration": CalibrationManager().fit(model, outcome, method=method)}
+
+    def profitability(context):
+        from profitability_gate import evaluate_profitability
+        evidence = context.get("profitability_evidence", [])
+        return evaluate_profitability(evidence)
+
+    def release(context):
+        from production_gate import evaluate_release
+        return evaluate_release(
+            str(context.get("target", "streamlit_cloud")),
+            test_suite_passed=bool(context.get("test_suite_passed", False)),
+            profitability_status=str(context.get("profitability_status", "blocked")),
+            auth_configured=bool(context.get("auth_configured", False)),
+            external_monitoring_configured=bool(context.get("external_monitoring_configured", False)),
+            audit_valid=bool(context.get("audit_valid", False)),
+            external_audit_anchor_configured=bool(context.get("external_audit_anchor_configured", False)),
+            source_status_failed=list(context.get("source_status_failed", [])),
+            db_quick_check=bool(context.get("db_quick_check", False)),
+            required_files_present=bool(context.get("required_files_present", False)),
+            responsible_gambling_enforced=bool(context.get("responsible_gambling_enforced", False)),
+        )
+
+    def monitoring(context):
+        from deployment_health import deployment_health
+        from source_status import SOURCE_STATUS
+        return deployment_health(SOURCE_STATUS.report())
+
+    def backup(context):
+        paths = list(context.get("backup_paths", []))
+        destination = str(context.get("backup_destination", ".automation_backups"))
+        return backup_sqlite_databases(paths, destination)
+
+    def recovery(context):
+        paths = list(context.get("recovery_paths", []))
+        return recovery_quick_check(paths)
+
+    return {
+        "ingest": ingest,
+        "model": model,
+        "odds": odds,
+        "decision": decision,
+        "settlement": settlement,
+        "calibration": calibration,
+        "profitability": profitability,
+        "release": release,
+        "monitoring": monitoring,
+        "backup": backup,
+        "recovery": recovery,
     }

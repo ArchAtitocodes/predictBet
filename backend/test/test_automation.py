@@ -51,6 +51,20 @@ def test_dry_run_automation_completes():
     assert result.execution["status"] == "dry_run"
 
 
+def test_default_automation_adapters_are_configured():
+    from automation import default_stage_adapters
+    adapters = default_stage_adapters()
+    assert "ingest" in adapters
+    assert "model" in adapters
+    assert "odds" in adapters
+    assert "calibration" in adapters
+    assert "profitability" in adapters
+    assert "release" in adapters
+    assert "monitoring" in adapters
+    assert "backup" in adapters
+    assert "recovery" in adapters
+
+
 def test_live_execution_blocked_without_placement_contract():
     orchestrator = AutomationOrchestrator(placement_adapter=LiveBetPlacementAdapter())
     result = orchestrator.run({}, execution_policy=_policy(), dry_run=False)

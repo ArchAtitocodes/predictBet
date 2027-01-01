@@ -395,19 +395,6 @@ class ScraperCache:
         if row is None:
             return None
 
-    def get_stale(self, key: str) -> Optional[dict]:
-            """Return last-known-good value regardless of TTL."""
-            memory = self._memory.get(key)
-            if memory is not None:
-                return memory
-            try:
-                with sqlite3.connect(self.db_path, timeout=5.0) as conn:
-                    row = conn.execute(
-                        "SELECT value FROM cache WHERE key=?", (key,)
-                    ).fetchone()
-                return json.loads(row[0]) if row else None
-            except Exception:
-                return None
         value, fetched_at, ttl = row
         if time.time() - fetched_at > ttl:
             self.delete(key)
@@ -416,6 +403,20 @@ class ScraperCache:
         remaining = max(0.0, fetched_at + ttl - time.time())
         self._memory.set(key, result, ttl=remaining)
         return result
+
+    def get_stale(self, key: str) -> Optional[dict]:
+        """Return last-known-good value regardless of TTL."""
+        memory = self._memory.get(key)
+        if memory is not None:
+            return memory
+        try:
+            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+                row = conn.execute(
+                    "SELECT value FROM cache WHERE key=?", (key,)
+                ).fetchone()
+            return json.loads(row[0]) if row else None
+        except Exception:
+            return None
 
     def set(self, key: str, value: dict, ttl: Optional[float] = None):
         ttl = ttl if ttl is not None else self.default_ttl

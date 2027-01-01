@@ -80,7 +80,10 @@ def test_public_url_private_network_block():
 def test_force_gather_endpoint_uses_public_force(monkeypatch):
     from server import app
     from fastapi.testclient import TestClient
-    import public_force
+    try:
+        import backend.public_force as public_force
+    except ImportError:
+        import public_force
 
     monkeypatch.setattr(
         public_force,

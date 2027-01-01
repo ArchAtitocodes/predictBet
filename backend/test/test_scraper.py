@@ -10,6 +10,33 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+class TestBetikaFallback:
+    def test_get_all_fixtures_falls_back_to_espn(self, monkeypatch):
+        from deep_scraper import BetikaClient
+        import deep_scraper
+
+        client = BetikaClient()
+        monkeypatch.setattr(deep_scraper._cache, "get", lambda key: None)
+        monkeypatch.setattr(
+            client,
+            "_get",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("403 Forbidden")),
+        )
+        monkeypatch.setattr(
+            "aggressive_scraper.ESPNGlobalScanner.scan_all_leagues",
+            lambda self: [{
+                "match_id": "espn_1",
+                "home_team": "A",
+                "away_team": "B",
+                "status_state": "pre",
+                "ingestion_source": "espn",
+            }],
+        )
+        fixtures = client.get_all_fixtures()
+        assert fixtures[0]["ingestion_source"] == "espn_fallback"
+        assert fixtures[0]["source_fallback"] == "betika"
+
+
 class TestTeamForm:
     def test_avg_scored_empty(self):
         from scraper import TeamForm

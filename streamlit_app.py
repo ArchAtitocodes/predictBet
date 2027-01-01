@@ -1899,6 +1899,15 @@ def render_betika_fixtures():
             if not fixtures:
                 st.warning("No upcoming fixtures available.")
             else:
+                fallback_count = sum(
+                    1 for fixture in fixtures
+                    if fixture.get("ingestion_source") == "espn_fallback"
+                )
+                if fallback_count:
+                    st.warning(
+                        f"Betika returned a blocked/error response. "
+                        f"Showing {fallback_count} ESPN fallback fixtures."
+                    )
                 df = pd.DataFrame(fixtures).reindex(
                     columns=["match_id", "home_team", "away_team", "start_time",
                              "competition_name", "home_odd", "draw_odd", "away_odd", "category"]
@@ -1949,6 +1958,15 @@ def render_betika_fixtures():
             if not live:
                 st.warning("No live matches currently.")
             else:
+                fallback_count = sum(
+                    1 for fixture in live
+                    if fixture.get("ingestion_source") == "espn_fallback"
+                )
+                if fallback_count:
+                    st.warning(
+                        f"Betika returned a blocked/error response. "
+                        f"Showing {fallback_count} ESPN live fallback fixtures."
+                    )
                 df = pd.DataFrame(live).reindex(
                     columns=["match_id", "home_team", "away_team", "start_time",
                              "competition_name", "home_odd", "draw_odd", "away_odd", "category"]

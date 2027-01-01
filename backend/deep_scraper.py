@@ -594,12 +594,35 @@ class BetikaClient:
 
     def __init__(self):
         self.available = requests is not None
+        configured = os.environ.get("BETIKA_BASE_URL", "https://api.betika.com").rstrip("/")
+        self.base_url = configured if configured.endswith("/v1") else f"{configured}/v1"
+
+    def _fallback_espn_fixtures(self, status: str) -> list[dict]:
+        """Fallback to ESPN when Betika blocks a deployment IP."""
+        try:
+            if __package__:
+                from .aggressive_scraper import ESPNGlobalScanner
+            else:
+                from aggressive_scraper import ESPNGlobalScanner
+            fixtures = ESPNGlobalScanner().scan_all_leagues() or []
+        except Exception:
+            return []
+        target = "pre" if status == "pre" else "in"
+        result = []
+        for fixture in fixtures:
+            if str(fixture.get("status_state", "pre")).lower() != target:
+                continue
+            normalized = dict(fixture)
+            normalized["ingestion_source"] = "espn_fallback"
+            normalized["source_fallback"] = "betika"
+            result.append(normalized)
+        return result
 
     def _get(self, path: str, params: Optional[dict] = None) -> dict:
         """HTTP GET with circuit breaker + retry via fault_tolerance."""
         if not self.available or requests is None:
             raise RuntimeError("'requests' package is not installed.")
-        url = f"{self.BASE_URL}{path}"
+        url = f"{self.base_url}{path}"
 
         @retry(_retry_standard)
         def _do_request():
@@ -617,9 +640,14 @@ class BetikaClient:
         if cached is not None:
             return cached  # type: ignore[return-value]
 
-        data = self._get("/matches", params={"page": page, "limit": limit})
-        matches = data.get("data", [])
-        result = [self._normalize_match(m) for m in matches]
+        try:
+            data = self._get("/matches", params={"page": page, "limit": limit})
+            matches = data.get("data", [])
+            result = [self._normalize_match(m) for m in matches]
+        except Exception:
+            result = self._fallback_espn_fixtures("pre")
+            if not result:
+                raise
         _cache.set(cache_key, result, ttl=300)
         return result
 
@@ -631,18 +659,23 @@ class BetikaClient:
             return cached  # type: ignore[return-value]
 
         all_matches = []
-        page = 1
-        while True:
-            data = self._get("/matches", params={"page": page, "limit": 100})
-            matches = data.get("data", [])
-            if not matches:
-                break
-            all_matches.extend([self._normalize_match(m) for m in matches])
-            meta = data.get("meta", {})
-            total = int(meta.get("total", 0))
-            if page * 100 >= total:
-                break
-            page += 1
+        try:
+            page = 1
+            while True:
+                data = self._get("/matches", params={"page": page, "limit": 100})
+                matches = data.get("data", [])
+                if not matches:
+                    break
+                all_matches.extend([self._normalize_match(m) for m in matches])
+                meta = data.get("meta", {})
+                total = int(meta.get("total", 0))
+                if page * 100 >= total:
+                    break
+                page += 1
+        except Exception:
+            all_matches = self._fallback_espn_fixtures("pre")
+            if not all_matches:
+                raise
 
         _cache.set(cache_key, all_matches, ttl=300)
         return all_matches
@@ -658,10 +691,10 @@ class BetikaClient:
             data = self._get("/matches", params={"status": "live", "limit": 100})
             matches = data.get("data", [])
             result = [self._normalize_match(m) for m in matches]
-            _cache.set(cache_key, result, ttl=60)
-            return result
         except Exception:
-            return []
+            result = self._fallback_espn_fixtures("live")
+        _cache.set(cache_key, result, ttl=60)
+        return result
 
     def search_teams(self, query: str) -> list[dict]:
         """Search for teams by name across all fixtures with fuzzy matching."""

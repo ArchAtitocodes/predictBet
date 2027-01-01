@@ -38,6 +38,17 @@ PredictBet is a Python-based betting analytics platform with a modular architect
 - Removed duplicate requirements sections
 - Fixed silent exception swallowing — errors now reported per fixture
 
+### Current Infrastructure and Research Surfaces
+- **Public Google HTML search** — `backend/google_scraper.py` supports general web and team/player/news searches, captcha/block detection, Playwright fallback, and terms warnings.
+- **PDF reports** — `backend/pdf_report.py` builds white-background match and dashboard PDFs. Every match receives a placement instruction; NO_BET uses the best available market/outcome, 0% stake, and manual review only.
+- **Market placement selector** — PDF instructions evaluate 1X2, BTTS, double chance, over/under 0.5/1.5/2.5/3.5, team totals, and available multi-market EV fields.
+- **Scraped context** — Dashboard PDFs include Google result titles and public web URL/title context for manual review; scraped context never becomes fabricated probability.
+- **Betika resilience** — On 403/circuit-open, Betika fixture methods fall back to ESPN, then stale Betika cache, and mark source provenance.
+- **Profitability proof gate** — `backend/profitability_gate.py` evaluates real chronological, verified, out-of-sample evidence and blocks claims without real odds/results.
+- **Production release gate** — `backend/production_gate.py` requires passing tests, proven profitability, auth, monitoring, audit anchor, clean source status, DB checks, required files, and responsible-gambling enforcement.
+- **Automation orchestrator** — `backend/automation.py` runs deterministic ingest/model/odds/decision/execution/settlement/calibration/proof/release/monitoring/backup/recovery stages.
+- **Signed execution policy** — Live placement requires a signed external approval and verified provider placement contract. The current public Betika client has no authenticated placement contract, so live placement remains blocked.
+
 ---
 
 ## Security: Safe Model Loading (`ml_pipeline.py`)
@@ -236,6 +247,21 @@ The companion module `aiBetModel/staking.py` provides `recommend_stake()` with t
 ---
 
 ## HTTP API Reference
+
+### `GET /api/google/search`
+Public Google HTML search. Returns `status`, `results`, `result_count`, captcha/block errors, and terms warning. Google may block/captcha; no bypass is attempted.
+
+### `POST /api/profitability-gate`
+Evaluates real chronological, verified, out-of-sample evidence. Synthetic evidence and missing odds/results are rejected.
+
+### `POST /api/release-gate`
+Requires HMAC-signed CI/operations evidence. Unsigned/invalid evidence is blocked.
+
+### `POST /api/automation/run`
+Runs deterministic automation stages. Defaults to dry-run. Live placement remains blocked without an approved authenticated placement contract.
+
+### `POST /api/automation/execution-policy`
+Validates signed external live-execution approval. Validation does not enable live placement.
 
 ### `GET /api/predictions`
 Returns an auto-scanned prediction feed highlighting top betting signals (`LOCK`, `STRONG`, `VALUE`).

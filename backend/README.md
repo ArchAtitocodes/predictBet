@@ -17,12 +17,24 @@ A professional football betting analytics engine that scrapes real-time team dat
 - **CLI Tools** — headless model building, JSON export, fixture listing
 - **Automated Pipeline** — 9-step orchestrator from fixture ingestion to prediction output
 - **Confidence Sorting** — All predictions ranked LOCK → STRONG → VALUE → LEAN → NO_BET
+- **PDF Analysis Reports** — White-background single-match PDF and full-dashboard PDF downloads
+- **Google/Web Research** — Public Google HTML search plus public URL gathering
+- **Betika Resilience** — ESPN fallback and stale-cache fallback on 403/circuit-open
+- **Profitability Proof Gate** — Honest real-evidence out-of-sample proof gate
+- **Production Release Gate** — Signed CI/operations release evidence gate
+- **Automation Orchestrator** — Deterministic full-stage automation with dry-run/default execution
 
 ---
 
 ## Recent Changes
 
 ### Automation & UI
+- **Google Search page** — General web and team/player/news public Google HTML search
+- **PDF placement instructions** — Every match row receives a complete Betika-web placement sequence; NO_BET uses best market/outcome, 0% stake, manual review
+- **White PDF background** — Clear white pages, dark text, light-gray headers, alternating rows
+- **Betika circuit fallback** — ESPN fallback, stale-cache fallback, source provenance
+- **Profitability/release gates** — Real evidence and signed release evidence endpoints
+- **Automation endpoint** — Dry-run orchestration plus signed external execution-policy validation
 - **Auto-analyze toggle** in sidebar — automatically analyzes every fixture when the Fixtures page loads
 - **Auto-refresh interval** — configurable 0–1800s slider for continuous automated updates
 - **Auto-Scan All Fixtures** button — one-click analysis of all visible fixtures
@@ -74,6 +86,7 @@ python -m uvicorn backend.server:app --host 0.0.0.0 --port 8080
 | football-data.org | European leagues, historical data | Free API key |
 | yfinance | Public club stock prices | None |
 | BeautifulSoup | HTML fallback scraping | None |
+| Google public HTML | General web/team/player/news research | None; may block/captcha |
 
 Set `FOOTBALL_DATA_API_KEY=your_key_here` to enable football-data.org.
 
@@ -103,6 +116,11 @@ Set `FOOTBALL_DATA_API_KEY=your_key_here` to enable football-data.org.
 ```text
 streamlit_app.py          — Primary UI (Dashboard, Analyzer, Fixtures, Intel, History, Sites, Health)
 backend/server.py         — FastAPI server (alternative API layer with CORS)
+backend/google_scraper.py — Public Google HTML search
+backend/automation.py     — Automation stages, signed execution policy, backup/recovery
+backend/profitability_gate.py — Honest real-evidence profitability proof gate
+backend/production_gate.py — Signed production release gate
+backend/pdf_report.py     — White-background match/dashboard PDF reports
 backend/analytics.py      — Core engine: GLM fits, heatmaps, validation
 backend/scraper.py        — Data ingestion: Betika, ESPN, Wikipedia, Understat, etc.
 backend/intelligence.py   — Ensemble engine, PredictionLedger, staking, narratives
@@ -134,6 +152,11 @@ backend/frontend/         — Vanilla HTML/CSS/JS dashboard
 | GET | `/api/betika/live` | Live Betika matches |
 | GET | `/api/search` | Search teams across ESPN + Betika |
 | GET | `/api/chart` | Serve scoreline heatmap PNG |
+| GET | `/api/google/search?q=...` | Public Google HTML search |
+| POST | `/api/profitability-gate` | Evaluate real chronological out-of-sample evidence |
+| POST | `/api/release-gate` | Evaluate signed release evidence |
+| POST | `/api/automation/run` | Run deterministic automation stages; dry-run by default |
+| POST | `/api/automation/execution-policy` | Validate signed external live-execution approval |
 
 ---
 
@@ -143,6 +166,10 @@ backend/frontend/         — Vanilla HTML/CSS/JS dashboard
 |----------|---------|---------|
 | `FOOTBALL_DATA_API_KEY` | football-data.org API key | None |
 | `BETIKA_BASE_URL` | Override Betika endpoint | `https://api.betika.com` |
+| `PREDICTBET_API_KEY` | Optional shared API-key middleware | None |
+| `PREDICTBET_RELEASE_SIGNING_KEY` | HMAC key for signed release evidence | None |
+| `PREDICTBET_EXECUTION_SIGNING_KEY` | HMAC key for signed live-execution approval | None |
+| `PREDICTBET_BETTING_API_KEY` | Reserved provider credential | None |
 
 ---
 

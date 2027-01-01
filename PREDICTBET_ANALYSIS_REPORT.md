@@ -1022,6 +1022,76 @@ The app should not be described as a proven betting profit system. It is a sophi
 
 ---
 
+# 15. Current Exact Update — 2027-01-01
+
+**Current full suite:** `302 passed in 124.76s`  
+**Current HEAD at the start of this update:** `3c8f45442da9425a14aa9213f385021273b9348e`  
+**Current working tree:** modified by current implementation/documentation work
+
+## 15.1 New current surfaces
+
+- `backend/google_scraper.py` — public Google HTML search, captcha/block detection, Playwright fallback, terms warning.
+- `backend/profitability_gate.py` — real chronological/out-of-sample evidence gate.
+- `backend/production_gate.py` — signed production release gate.
+- `backend/automation.py` — deterministic stage orchestration, signed execution policy, backup/recovery.
+- `backend/pdf_report.py` — white-background match/dashboard PDFs with placement instructions.
+- `backend/test/test_google_scraper.py`
+- `backend/test/test_pdf_report.py`
+- `backend/test/test_profitability_gate.py`
+- `backend/test/test_production_gate.py`
+- `backend/test/test_automation.py`
+
+## 15.2 Current PDF placement behavior
+
+Every match row receives a placement instruction. The instruction:
+
+- Uses Betika web navigation sequence
+- Selects the best available market/outcome
+- Evaluates 1X2, BTTS, double chance, over/under 0.5/1.5/2.5/3.5, team totals, and available multi-market EV
+- Uses 0% stake for NO_BET
+- Shows `Manual review only — insufficient evidence`
+- Includes Google/web scraped context for manual review without fabricating probabilities
+- Never says `No bet` in the placement instruction
+
+## 15.3 Current Google limitation
+
+Public Google HTML scraping is implemented, but Google may return JavaScript/enable-JS challenges or captcha. The current local probe returned `no_results`; Playwright browser fallback requires a Chromium executable. The app does not bypass captcha/authentication.
+
+## 15.4 Current profitability/release status
+
+The existing ledger contains 394 predictions and 0 settled predictions, with no odds or closing odds. It cannot prove profitability.
+
+The profitability gate blocks a proven-profit claim until real verified odds/results, chronological out-of-sample evidence, and 500 verified bets per market are supplied.
+
+The production gate blocks a production-ready claim until signed evidence, external auth/monitoring/audit controls, source status, DB checks, required files, and responsible-gambling enforcement pass.
+
+## 15.5 Current live-placement status
+
+The current public Betika client has no authenticated placement endpoint/request schema. Live placement remains blocked. A separately approved authenticated provider contract and signed external execution policy are required before real placement can be enabled.
+
+## 15.6 Current exact verdict
+
+PredictBet now has:
+
+- Real automation infrastructure
+- Honest profitability proof gate
+- Signed production release gate
+- Google/web research
+- White-background PDF reports
+- Complete per-match placement instructions
+- Betika 403/circuit fallback
+- Signed external execution-policy validation
+
+It remains:
+
+- Not proven profitable
+- Not production-ready
+- Not capable of real Betika placement with the current public client
+- Dependent on external Google availability
+- Dependent on real historical/live odds/results for profitability certification
+
+---
+
 # 14. Regenerated Current-Exact Delta
 
 **Current HEAD:** `a47a113f8ab9118c2a166fcd109347533c36e509`  

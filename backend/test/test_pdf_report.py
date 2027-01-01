@@ -40,7 +40,7 @@ def test_placement_instruction_for_actionable_bet():
         "stake_suggestion_pct": 1.25,
         "best_odds": 2.1,
     })
-    assert "Bookmaker" in instruction
+    assert "Betika web" in instruction
     assert "1X2 / Home" in instruction
     assert "1.25% stake" in instruction
 
@@ -51,7 +51,7 @@ def test_placement_instruction_for_no_bet():
         "confidence_tier": "NO_BET",
         "recommended_bet": "Home",
     })
-    assert "Bookmaker" in instruction
+    assert "Betika web" in instruction
     assert "1X2 / Home" in instruction
     assert "0.00% stake" in instruction
     assert "Manual review" in instruction
@@ -71,3 +71,33 @@ def test_placement_instruction_for_no_bet_derives_best_outcome():
     assert "1X2 / Away" in instruction
     assert "0.00% stake" in instruction
     assert "No bet" not in instruction
+
+
+def test_placement_instruction_selects_btts_market():
+    from pdf_report import _placement_instruction
+    instruction = _placement_instruction({
+        "confidence_tier": "NO_BET",
+        "home_win_prob": 35,
+        "draw_prob": 25,
+        "away_win_prob": 40,
+        "btts_yes_prob": 78,
+        "double_chance_1x": 70,
+        "over_2_5_prob": 55,
+        "home_over_0_5": 70,
+        "away_over_0_5": 68,
+    })
+    assert "Both Teams to Score / Yes" in instruction
+    assert "0.00% stake" in instruction
+
+
+def test_placement_instruction_uses_scraped_context():
+    from pdf_report import _placement_instruction
+    instruction = _placement_instruction({
+        "confidence_tier": "NO_BET",
+        "recommended_bet": "Home",
+        "best_market": "1X2",
+        "google_context": [{"title": "Arsenal injury update"}],
+        "web_context": [{"title": "Official team news"}],
+    })
+    assert "Scraped context for manual review" in instruction
+    assert "Arsenal injury update" in instruction

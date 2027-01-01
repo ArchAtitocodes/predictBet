@@ -1771,7 +1771,13 @@ def render_value_bets_dashboard():
             json_data = json.dumps(preds, default=str, indent=2).encode("utf-8")
             st.download_button("Download JSON", data=json_data, file_name="predictions_session.json", mime="application/json")
             try:
-                dashboard_pdf = build_dashboard_pdf(preds)
+                google_report = st.session_state.get("google_search_report") or {}
+                web_report = st.session_state.get("force_gather_report") or {}
+                dashboard_pdf = build_dashboard_pdf(
+                    preds,
+                    google_context=google_report.get("results"),
+                    web_context=web_report.get("public_urls"),
+                )
                 st.download_button(
                     "Download Full Dashboard PDF",
                     data=dashboard_pdf,
@@ -2538,6 +2544,7 @@ def render_system_health():
                 urls=urls,
                 include_catalog=include_catalog,
             )
+        st.session_state["force_gather_report"] = report
         st.success(f"Gathered {report.get('url_count', 0)} public URLs")
         st.json(report)
     st.caption("No API key is used. Authentication/paywalls are not bypassed. robots.txt and private/internal URL protections remain active.")

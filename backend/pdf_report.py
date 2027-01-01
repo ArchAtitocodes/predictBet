@@ -59,6 +59,98 @@ def _fmt_pts(v: Any) -> str:
         return "N/A"
 
 
+def _market_candidates(row: dict) -> list[dict[str, Any]]:
+    """Build Betika-style market candidates from verified model fields."""
+    candidates = []
+
+    def add(market: str, selection: str, prob: Any, odds: Any = None, ev: Any = None):
+        probability = _to_float(prob)
+        if probability <= 0 or probability >= 100:
+            return
+        candidates.append({
+            "market": market,
+            "selection": selection,
+            "prob": probability / 100.0 if probability > 1 else probability,
+            "odds": _to_float(odds) if odds not in (None, "", 0) else None,
+            "ev": _to_float(ev),
+        })
+
+    add("1X2", "Home", row.get("home_win_prob"), row.get("home_odd"))
+    add("1X2", "Draw", row.get("draw_prob"), row.get("draw_odd"))
+    add("1X2", "Away", row.get("away_win_prob"), row.get("away_odd"))
+    add("Both Teams to Score", "Yes", row.get("btts_yes_prob"))
+    add("Both Teams to Score", "No", row.get("btts_no_prob"))
+    add("Double Chance", "1X", row.get("double_chance_1x"))
+    add("Double Chance", "12", row.get("double_chance_12"))
+    add("Double Chance", "X2", row.get("double_chance_x2"))
+    add("Over/Under 1.5 Goals", "Over", row.get("over_1_5_prob"))
+    add("Over/Under 2.5 Goals", "Over", row.get("over_2_5_prob"))
+    add("Over/Under 2.5 Goals", "Under", row.get("under_2_5_prob"))
+    add("Over/Under 3.5 Goals", "Over", row.get("over_3_5_prob"))
+    add("Team Total", "Home Over 0.5 Goals", row.get("home_over_0_5"))
+    add("Team Total", "Home Over 1.5 Goals", row.get("home_over_1_5"))
+    add("Team Total", "Away Over 0.5 Goals", row.get("away_over_0_5"))
+    add("Team Total", "Away Over 1.5 Goals", row.get("away_over_1_5"))
+
+    exp_h = _to_float(row.get("expected_home_goals"))
+    exp_a = _to_float(row.get("expected_away_goals"))
+    if exp_h > 0 and exp_a > 0:
+        import math
+        over_05 = 1.0 - math.exp(-exp_h) * math.exp(-exp_a)
+        add("Over/Under 0.5 Goals", "Over", over_05 * 100)
+        add("Over/Under 0.5 Goals", "Under", (1.0 - over_05) * 100)
+
+    for pick in row.get("multi_market_ev") or []:
+        if not isinstance(pick, dict):
+            continue
+        market = str(pick.get("market") or pick.get("market_name") or "")
+        selection = str(pick.get("selection") or pick.get("outcome") or "")
+        if market and selection:
+            add(market, selection, pick.get("model_prob_pct"), pick.get("odds"), pick.get("ev_pct"))
+
+    return candidates
+
+
+def _best_market_candidate(row: dict) -> dict[str, Any]:
+    candidates = _market_candidates(row)
+    if not candidates:
+        return {"market": "1X2", "selection": "Home", "prob": 0.0, "odds": None, "ev": 0.0}
+    actionable = [c for c in candidates if c["ev"] > 0 and c["odds"]]
+    if actionable:
+        return max(actionable, key=lambda c: c["ev"])
+    return max(candidates, key=lambda c: c["prob"])
+
+
+def _source_context(row: dict) -> str:
+    parts = []
+    google = row.get("google_context") or row.get("google_search_context")
+    web = row.get("web_context") or row.get("web_scrape_context")
+    if isinstance(google, list):
+        parts.extend(str(item.get("title") or item.get("url") or "") for item in google if isinstance(item, dict))
+    elif google:
+        parts.append(str(google))
+    if isinstance(web, dict):
+        for url, value in web.items():
+            if isinstance(value, dict):
+                parts.append(str(value.get("title") or value.get("url") or url))
+            else:
+                parts.append(str(url))
+    elif isinstance(web, list):
+        parts.extend(str(item.get("title") or item.get("url") or "") for item in web if isinstance(item, dict))
+    elif web:
+        parts.append(str(web))
+    for key in ("news_home", "news_away"):
+        news = row.get(key) or {}
+        if isinstance(news, dict):
+            for alert in news.get("injury_alerts") or []:
+                if isinstance(alert, dict):
+                    parts.append(str(alert.get("title") or ""))
+    unique = [p.strip() for p in parts if p.strip()]
+    if not unique:
+        return ""
+    return " Scraped context for manual review: " + " | ".join(unique[:3]) + "."
+
+
 def _placement_instruction(row: dict) -> str:
     """Manual placement instruction only; never executes a bet."""
     tier = str(row.get("confidence_tier") or row.get("tier") or "").upper()
@@ -68,17 +160,14 @@ def _placement_instruction(row: dict) -> str:
         or row.get("best_outcome")
         or ""
     )
-    if not recommended:
-        probabilities = {
-            "Home": _to_float(row.get("home_win_prob")),
-            "Draw": _to_float(row.get("draw_prob")),
-            "Away": _to_float(row.get("away_win_prob")),
-        }
-        recommended = max(probabilities, key=probabilities.get)
-    market = str(row.get("best_market") or row.get("market") or "1X2")
-    outcome = str(recommended)
+    candidate = _best_market_candidate(row)
+    market = str(candidate["market"])
+    outcome = str(candidate["selection"])
+    if recommended and tier != "NO_BET" and candidate["market"] == "1X2":
+        market = str(row.get("best_market") or row.get("market") or candidate["market"])
+        outcome = str(recommended)
     stake = 0.0 if tier == "NO_BET" else _to_float(row.get("stake_suggestion_pct"))
-    odds = row.get("best_odds")
+    odds = row.get("best_odds") or candidate["odds"]
     if odds in (None, "", 0):
         odds = row.get("home_odd") if outcome.lower().startswith("home") else None
         if odds in (None, "", 0):
@@ -87,11 +176,12 @@ def _placement_instruction(row: dict) -> str:
             odds = row.get("away_odd") if outcome.lower().startswith("away") else None
     odds_text = _fmt_odds(odds)
     instruction = (
-        f"Bookmaker → find match → select {market} / {outcome} "
+        f"Betika web → find match → select {market} / {outcome} "
         f"→ enter {stake:.2f}% stake (odds {odds_text})."
     )
     if tier == "NO_BET":
-        instruction += " Manual review — insufficient evidence."
+        instruction += " Manual review only — insufficient evidence."
+    instruction += _source_context(row)
     return instruction
 
 
@@ -375,7 +465,11 @@ def build_pdf(result: dict) -> bytes:
     return buffer.getvalue()
 
 
-def build_dashboard_pdf(predictions: list[dict]) -> bytes:
+def build_dashboard_pdf(
+    predictions: list[dict],
+    google_context: Any = None,
+    web_context: Any = None,
+) -> bytes:
     """Build a PDF summary for the current dashboard prediction feed."""
     styles = _styles()
     story = [
@@ -389,6 +483,11 @@ def build_dashboard_pdf(predictions: list[dict]) -> bytes:
     ]
     rows = [["Match", "Tier", "Grade", "Home %", "Draw %", "Away %", "EV %", "Stake %", "How to Place"]]
     for row in predictions[:200]:
+        row = dict(row)
+        if google_context:
+            row["google_context"] = google_context
+        if web_context:
+            row["web_context"] = web_context
         rows.append([
             str(row.get("match_label") or f"{row.get('home_team','')} vs {row.get('away_team','')}"),
             str(row.get("confidence_tier", "NO_BET")),

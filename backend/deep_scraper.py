@@ -394,6 +394,20 @@ class ScraperCache:
                 ).fetchone()
         if row is None:
             return None
+
+    def get_stale(self, key: str) -> Optional[dict]:
+            """Return last-known-good value regardless of TTL."""
+            memory = self._memory.get(key)
+            if memory is not None:
+                return memory
+            try:
+                with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+                    row = conn.execute(
+                        "SELECT value FROM cache WHERE key=?", (key,)
+                    ).fetchone()
+                return json.loads(row[0]) if row else None
+            except Exception:
+                return None
         value, fetched_at, ttl = row
         if time.time() - fetched_at > ttl:
             self.delete(key)
@@ -618,6 +632,23 @@ class BetikaClient:
             result.append(normalized)
         return result
 
+    def _fallback_or_stale(self, cache_key: str, status: str) -> list[dict]:
+        """Use ESPN first, then last-known-good Betika cache."""
+        fallback = self._fallback_espn_fixtures(status)
+        if fallback:
+            return fallback
+        stale = _cache.get_stale(cache_key)
+        if not isinstance(stale, list):
+            return []
+        result = []
+        for fixture in stale:
+            normalized = dict(fixture)
+            normalized["ingestion_source"] = "betika_stale"
+            normalized["source_fallback"] = "betika"
+            normalized["stale_fallback"] = True
+            result.append(normalized)
+        return result
+
     def _get(self, path: str, params: Optional[dict] = None) -> dict:
         """HTTP GET with circuit breaker + retry via fault_tolerance."""
         if not self.available or requests is None:
@@ -645,7 +676,7 @@ class BetikaClient:
             matches = data.get("data", [])
             result = [self._normalize_match(m) for m in matches]
         except Exception:
-            result = self._fallback_espn_fixtures("pre")
+            result = self._fallback_or_stale(cache_key, "pre")
             if not result:
                 raise
         _cache.set(cache_key, result, ttl=300)
@@ -673,7 +704,7 @@ class BetikaClient:
                     break
                 page += 1
         except Exception:
-            all_matches = self._fallback_espn_fixtures("pre")
+            all_matches = self._fallback_or_stale(cache_key, "pre")
             if not all_matches:
                 raise
 
@@ -692,7 +723,7 @@ class BetikaClient:
             matches = data.get("data", [])
             result = [self._normalize_match(m) for m in matches]
         except Exception:
-            result = self._fallback_espn_fixtures("live")
+            result = self._fallback_or_stale(cache_key, "live")
         _cache.set(cache_key, result, ttl=60)
         return result
 

@@ -36,6 +36,39 @@ class TestBetikaFallback:
         assert fixtures[0]["ingestion_source"] == "espn_fallback"
         assert fixtures[0]["source_fallback"] == "betika"
 
+    def test_circuit_open_uses_stale_cache(self, monkeypatch):
+        from deep_scraper import BetikaClient
+        from fault_tolerance import CircuitBreakerOpenError
+        import deep_scraper
+
+        client = BetikaClient()
+        monkeypatch.setattr(deep_scraper._cache, "get", lambda key: None)
+        monkeypatch.setattr(
+            deep_scraper._cache,
+            "get_stale",
+            lambda key: [{
+                "match_id": "cached",
+                "home_team": "A",
+                "away_team": "B",
+                "status_state": "pre",
+            }],
+        )
+        monkeypatch.setattr(
+            client,
+            "_get",
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                CircuitBreakerOpenError("circuit 'betika' is OPEN")
+            ),
+        )
+        monkeypatch.setattr(
+            client,
+            "_fallback_espn_fixtures",
+            lambda status: [],
+        )
+        fixtures = client.get_all_fixtures()
+        assert fixtures[0]["ingestion_source"] == "betika_stale"
+        assert fixtures[0]["stale_fallback"] is True
+
 
 class TestTeamForm:
     def test_avg_scored_empty(self):

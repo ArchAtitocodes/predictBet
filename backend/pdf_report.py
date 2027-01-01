@@ -59,6 +59,35 @@ def _fmt_pts(v: Any) -> str:
         return "N/A"
 
 
+def _placement_instruction(row: dict) -> str:
+    """Manual placement instruction only; never executes a bet."""
+    tier = str(row.get("confidence_tier") or row.get("tier") or "").upper()
+    recommended = (
+        row.get("recommended_bet")
+        or row.get("suggested_bet")
+        or row.get("best_outcome")
+        or row.get("best_market")
+        or ""
+    )
+    if tier == "NO_BET" or "NO BET" in str(recommended).upper() or not recommended:
+        return "No bet — do not place."
+    market = str(row.get("best_market") or row.get("market") or "1X2")
+    outcome = str(recommended)
+    stake = _to_float(row.get("stake_suggestion_pct"))
+    odds = row.get("best_odds")
+    if odds in (None, "", 0):
+        odds = row.get("home_odd") if outcome.lower().startswith("home") else None
+        if odds in (None, "", 0):
+            odds = row.get("draw_odd") if outcome.lower().startswith("draw") else None
+        if odds in (None, "", 0):
+            odds = row.get("away_odd") if outcome.lower().startswith("away") else None
+    odds_text = _fmt_odds(odds)
+    return (
+        f"Bookmaker → find match → select {market} / {outcome} "
+        f"→ enter {stake:.2f}% stake (odds {odds_text})."
+    )
+
+
 def _styles() -> dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
     return {
@@ -148,6 +177,10 @@ def build_pdf(result: dict) -> bytes:
         ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
     ]))
     story.append(t)
+    story.append(Spacer(1, 4))
+
+    story.append(Paragraph("How to Place This Bet", styles["h2"]))
+    story.append(Paragraph(_placement_instruction(result), styles["body"]))
     story.append(Spacer(1, 4))
 
     narrative = result.get("scouting_narrative") or result.get("conservative_scouting_narrative", "")
@@ -347,7 +380,7 @@ def build_dashboard_pdf(predictions: list[dict]) -> bytes:
         ),
         HRFlowable(width="100%", thickness=1, color=colors.HexColor("#CBD5E0"), spaceAfter=6),
     ]
-    rows = [["Match", "Tier", "Grade", "Home %", "Draw %", "Away %", "EV %", "Stake %"]]
+    rows = [["Match", "Tier", "Grade", "Home %", "Draw %", "Away %", "EV %", "Stake %", "How to Place"]]
     for row in predictions[:200]:
         rows.append([
             str(row.get("match_label") or f"{row.get('home_team','')} vs {row.get('away_team','')}"),
@@ -358,12 +391,13 @@ def build_dashboard_pdf(predictions: list[dict]) -> bytes:
             _fmt_pct(row.get("away_win_prob")),
             _fmt_pct(row.get("ev_pct")),
             f"{_to_float(row.get('stake_suggestion_pct')):.2f}",
+            _placement_instruction(row),
         ])
-    table = Table(rows, colWidths=[55 * mm, 24 * mm, 18 * mm, 20 * mm, 20 * mm, 20 * mm, 20 * mm, 20 * mm])
+    table = Table(rows, colWidths=[35 * mm, 15 * mm, 12 * mm, 15 * mm, 15 * mm, 15 * mm, 13 * mm, 13 * mm, 41 * mm])
     table.setStyle(TableStyle([
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
-        ("FONTSIZE", (0, 0), (-1, -1), 7),
+        ("FONTSIZE", (0, 0), (-1, -1), 6.5),
         ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9E2EC")),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F7FAFC")]),

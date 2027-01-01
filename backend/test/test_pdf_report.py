@@ -24,5 +24,31 @@ def test_build_dashboard_pdf():
         "away_win_prob": 20,
         "ev_pct": 3,
         "stake_suggestion_pct": 1,
+        "recommended_bet": "Home",
+        "best_market": "1X2",
+        "best_odds": 2.1,
     }])
     assert data.startswith(b"%PDF")
+
+
+def test_placement_instruction_for_actionable_bet():
+    from pdf_report import _placement_instruction
+    instruction = _placement_instruction({
+        "confidence_tier": "VALUE",
+        "recommended_bet": "Home",
+        "best_market": "1X2",
+        "stake_suggestion_pct": 1.25,
+        "best_odds": 2.1,
+    })
+    assert "Bookmaker" in instruction
+    assert "1X2 / Home" in instruction
+    assert "1.25% stake" in instruction
+
+
+def test_placement_instruction_for_no_bet():
+    from pdf_report import _placement_instruction
+    instruction = _placement_instruction({
+        "confidence_tier": "NO_BET",
+        "recommended_bet": "Home",
+    })
+    assert instruction == "No bet — do not place."

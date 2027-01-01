@@ -391,7 +391,7 @@ def build_dashboard_pdf(predictions: list[dict]) -> bytes:
             _fmt_pct(row.get("away_win_prob")),
             _fmt_pct(row.get("ev_pct")),
             f"{_to_float(row.get('stake_suggestion_pct')):.2f}",
-            _placement_instruction(row),
+            Paragraph(_placement_instruction(row), styles["small"]),
         ])
     table = Table(rows, colWidths=[35 * mm, 15 * mm, 12 * mm, 15 * mm, 15 * mm, 15 * mm, 13 * mm, 13 * mm, 41 * mm])
     table.setStyle(TableStyle([

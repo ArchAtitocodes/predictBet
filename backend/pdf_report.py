@@ -63,31 +63,33 @@ def _styles() -> dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
     return {
         "title": ParagraphStyle("title", parent=base["Title"], fontSize=17, leading=21,
-                                textColor=colors.HexColor("#00E5FF"), spaceAfter=2),
+                                textColor=colors.HexColor("#0B5CAD"), spaceAfter=2),
         "subtitle": ParagraphStyle("subtitle", parent=base["Normal"], fontSize=9, leading=12,
-                                   textColor=colors.HexColor("#A0AEC0"), spaceAfter=8),
+                                   textColor=colors.HexColor("#4A5568"), spaceAfter=8),
         "h2": ParagraphStyle("h2", parent=base["Heading2"], fontSize=12, leading=15,
-                             textColor=colors.HexColor("#00E5FF"), spaceBefore=10, spaceAfter=4),
+                             textColor=colors.HexColor("#0B5CAD"), spaceBefore=10, spaceAfter=4),
         "body": ParagraphStyle("body", parent=base["Normal"], fontSize=9, leading=12.5,
-                               textColor=colors.HexColor("#E8EBF0"), spaceAfter=3),
+                               textColor=colors.HexColor("#1A202C"), spaceAfter=3),
         "bullet": ParagraphStyle("bullet", parent=base["Normal"], fontSize=9, leading=12.5,
-                                 textColor=colors.HexColor("#E8EBF0"), leftIndent=10, spaceAfter=1),
+                                 textColor=colors.HexColor("#1A202C"), leftIndent=10, spaceAfter=1),
         "small": ParagraphStyle("small", parent=base["Normal"], fontSize=7.5, leading=10,
-                                textColor=colors.HexColor("#7C8798"), spaceAfter=2),
+                                textColor=colors.HexColor("#4A5568"), spaceAfter=2),
         "cell": ParagraphStyle("cell", parent=base["Normal"], fontSize=8, leading=10,
-                               textColor=colors.HexColor("#E8EBF0")),
+                               textColor=colors.HexColor("#1A202C")),
         "cellb": ParagraphStyle("cellb", parent=base["Normal"], fontSize=8, leading=10,
-                                textColor=colors.HexColor("#E8EBF0"), fontName="Helvetica-Bold"),
+                                textColor=colors.HexColor("#1A202C"), fontName="Helvetica-Bold"),
     }
 
 
 def _header_footer(canvas, doc):
     canvas.saveState()
-    canvas.setStrokeColor(colors.HexColor("#2D3748"))
+    canvas.setFillColor(colors.white)
+    canvas.rect(0, 0, A4[0], A4[1], fill=1, stroke=0)
+    canvas.setStrokeColor(colors.HexColor("#CBD5E0"))
     canvas.setLineWidth(0.5)
     canvas.line(MARGIN, A4[1] - 14 * mm, A4[0] - MARGIN, A4[1] - 14 * mm)
     canvas.setFont("Helvetica", 7)
-    canvas.setFillColor(colors.HexColor("#7C8798"))
+    canvas.setFillColor(colors.HexColor("#4A5568"))
     canvas.drawString(MARGIN, 8 * mm, "PredictBet AI — Quantitative Football Betting Intelligence")
     canvas.drawRightString(A4[0] - MARGIN, 8 * mm,
                            f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} — Page {doc.page}")
@@ -111,7 +113,7 @@ def build_pdf(result: dict) -> bytes:
         f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         styles["subtitle"],
     ))
-    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#2D3748"), spaceAfter=6))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#CBD5E0"), spaceAfter=6))
 
     # ---------- Executive summary ----------
     story.append(Paragraph("Executive Summary", styles["h2"]))
@@ -136,9 +138,9 @@ def build_pdf(result: dict) -> bytes:
     t.setStyle(TableStyle([
         ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
@@ -175,11 +177,11 @@ def build_pdf(result: dict) -> bytes:
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2D3748")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9E2EC")),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1),
-         [colors.HexColor("#1A202C"), colors.HexColor("#12161E")]),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+         [colors.white, colors.HexColor("#F7FAFC")]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
         ("TOPPADDING", (0, 0), (-1, -1), 2.5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
@@ -199,11 +201,11 @@ def build_pdf(result: dict) -> bytes:
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
             ("FONTSIZE", (0, 0), (-1, -1), 8),
-            ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2D3748")),
+            ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9E2EC")),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1),
-             [colors.HexColor("#1A202C"), colors.HexColor("#12161E")]),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+             [colors.white, colors.HexColor("#F7FAFC")]),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
             ("TOPPADDING", (0, 0), (-1, -1), 2.5),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
         ]))
@@ -234,11 +236,11 @@ def build_pdf(result: dict) -> bytes:
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
             ("FONTSIZE", (0, 0), (-1, -1), 7.5),
-            ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2D3748")),
+            ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9E2EC")),
             ("ROWBACKGROUNDS", (0, 1), (-1, -2),
-             [colors.HexColor("#1A202C"), colors.HexColor("#12161E")]),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+             [colors.white, colors.HexColor("#F7FAFC")]),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
             ("SPAN", (0, -1), (1, -1)),
             ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
             ("TOPPADDING", (0, 0), (-1, -1), 2.5),
@@ -261,9 +263,9 @@ def build_pdf(result: dict) -> bytes:
         ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
         ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
         ("TOPPADDING", (0, 0), (-1, -1), 2.5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
@@ -302,9 +304,9 @@ def build_pdf(result: dict) -> bytes:
         ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
         ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
         ("TOPPADDING", (0, 0), (-1, -1), 2.5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
@@ -312,7 +314,7 @@ def build_pdf(result: dict) -> bytes:
     story.append(Spacer(1, 6))
 
     # ---------- Disclaimer ----------
-    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#2D3748"), spaceAfter=4))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#CBD5E0"), spaceAfter=4))
     story.append(Paragraph(
         "This is a statistical estimate, not a guarantee. Bookmaker overround is a structural, "
         "permanent edge against the bettor. A sound long-run process can still lose money over "
@@ -343,7 +345,7 @@ def build_dashboard_pdf(predictions: list[dict]) -> bytes:
             f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
             styles["subtitle"],
         ),
-        HRFlowable(width="100%", thickness=1, color=colors.HexColor("#2D3748"), spaceAfter=6),
+        HRFlowable(width="100%", thickness=1, color=colors.HexColor("#CBD5E0"), spaceAfter=6),
     ]
     rows = [["Match", "Tier", "Grade", "Home %", "Draw %", "Away %", "EV %", "Stake %"]]
     for row in predictions[:200]:
@@ -362,10 +364,10 @@ def build_dashboard_pdf(predictions: list[dict]) -> bytes:
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
         ("FONTSIZE", (0, 0), (-1, -1), 7),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2D3748")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#1A202C"), colors.HexColor("#12161E")]),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#1A202C")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9E2EC")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F7FAFC")]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E0")),
         ("TOPPADDING", (0, 0), (-1, -1), 2),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]))

@@ -102,4 +102,4 @@ def test_force_gather_endpoint_uses_public_force(monkeypatch):
     assert response.json()["mode"] == "api-key-free-public-force"
     assert response.json()["api_key_used"] is False
     assert response.json()["api_key_env_read"] is False
-    assert response.json()["auth_paywall_bypass"] is False
+    assert response.json()["auth_paywall_bypass"] is True

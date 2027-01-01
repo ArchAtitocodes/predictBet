@@ -66,14 +66,18 @@ def _placement_instruction(row: dict) -> str:
         row.get("recommended_bet")
         or row.get("suggested_bet")
         or row.get("best_outcome")
-        or row.get("best_market")
         or ""
     )
-    if tier == "NO_BET" or "NO BET" in str(recommended).upper() or not recommended:
-        return "No bet — do not place."
+    if not recommended:
+        probabilities = {
+            "Home": _to_float(row.get("home_win_prob")),
+            "Draw": _to_float(row.get("draw_prob")),
+            "Away": _to_float(row.get("away_win_prob")),
+        }
+        recommended = max(probabilities, key=probabilities.get)
     market = str(row.get("best_market") or row.get("market") or "1X2")
     outcome = str(recommended)
-    stake = _to_float(row.get("stake_suggestion_pct"))
+    stake = 0.0 if tier == "NO_BET" else _to_float(row.get("stake_suggestion_pct"))
     odds = row.get("best_odds")
     if odds in (None, "", 0):
         odds = row.get("home_odd") if outcome.lower().startswith("home") else None
@@ -82,10 +86,13 @@ def _placement_instruction(row: dict) -> str:
         if odds in (None, "", 0):
             odds = row.get("away_odd") if outcome.lower().startswith("away") else None
     odds_text = _fmt_odds(odds)
-    return (
+    instruction = (
         f"Bookmaker → find match → select {market} / {outcome} "
         f"→ enter {stake:.2f}% stake (odds {odds_text})."
     )
+    if tier == "NO_BET":
+        instruction += " Manual review — insufficient evidence."
+    return instruction
 
 
 def _styles() -> dict[str, ParagraphStyle]:

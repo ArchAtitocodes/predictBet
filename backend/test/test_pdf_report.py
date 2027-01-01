@@ -51,4 +51,23 @@ def test_placement_instruction_for_no_bet():
         "confidence_tier": "NO_BET",
         "recommended_bet": "Home",
     })
-    assert instruction == "No bet — do not place."
+    assert "Bookmaker" in instruction
+    assert "1X2 / Home" in instruction
+    assert "0.00% stake" in instruction
+    assert "Manual review" in instruction
+    assert "No bet" not in instruction
+
+
+def test_placement_instruction_for_no_bet_derives_best_outcome():
+    from pdf_report import _placement_instruction
+    instruction = _placement_instruction({
+        "confidence_tier": "NO_BET",
+        "home_win_prob": 30,
+        "draw_prob": 25,
+        "away_win_prob": 45,
+        "best_market": "1X2",
+        "away_odd": 2.5,
+    })
+    assert "1X2 / Away" in instruction
+    assert "0.00% stake" in instruction
+    assert "No bet" not in instruction

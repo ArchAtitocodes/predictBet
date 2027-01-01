@@ -59,6 +59,215 @@ function qualityChipText(note) {
     return 'OK SAMPLE';
 }
 
+function recommendationFromRecord(rec, m) {
+    const contract = rec.canonical_contract;
+    const odds = rec.odds || {};
+    const outcome = contract ? contract.best_outcome : 'NONE';
+    const tier = contract ? String(contract.tier || 'NO_BET').toUpperCase() : 'NO_BET';
+    const outcomeNames = { H: 'Home win', D: 'Draw', A: 'Away win' };
+    const outcomeTeams = {
+        H: m.home_team,
+        D: 'Draw',
+        A: m.away_team,
+    };
+    const outcomeOdds = {
+        H: Number(odds.home || 0),
+        D: Number(odds.draw || 0),
+        A: Number(odds.away || 0),
+    };
+    const edge = contract && outcome !== 'NONE' ? Number(contract.edge?.[outcome] || 0) * 100 : 0;
+    const ev = contract && outcome !== 'NONE' ? Number(contract.ev?.[outcome] || 0) * 100 : 0;
+    const stake = contract ? Number(contract.stake_pct || 0) : 0;
+    const offeredOdds = outcomeOdds[outcome] || 0;
+    const impliedChance = offeredOdds > 1 ? (1 / offeredOdds) * 100 : 0;
+    const fairChance = contract && outcome !== 'NONE'
+        ? Number(contract.fair_probabilities?.[outcome] || 0) * 100
+        : 0;
+
+    if (!contract || outcome === 'NONE' || tier === 'NO_BET' || !offeredOdds || stake <= 0) {
+        return {
+            status: 'NO BET',
+            selection: 'No qualifying +EV bet',
+            how: 'Do not place a bet from this model result. Add verified decimal 1X2 odds and wait for a positive-edge recommendation.',
+            stake: '0% of bankroll',
+            tier,
+            edge,
+            ev,
+            impliedChance,
+            fairChance,
+            reason: contract && outcome !== 'NONE' && tier === 'NO_BET'
+                ? 'The canonical contract rejected this outcome because edge, confidence, or data grade did not qualify.'
+                : 'No verified market odds or qualifying positive edge were available.',
+        };
+    }
+
+    const selection = outcome === 'D'
+        ? `Draw — ${m.home_team} vs ${m.away_team}`
+        : `${outcomeNames[outcome]} — ${outcomeTeams[outcome]}`;
+    const placementTarget = outcome === 'D'
+        ? `${m.home_team} vs ${m.away_team}`
+        : outcomeTeams[outcome];
+    return {
+        status: 'BET',
+        selection,
+        how: `Place a 1X2 ${outcomeNames[outcome].toLowerCase()} selection for ${placementTarget} at decimal odds ${offeredOdds.toFixed(2)}.`,
+        stake: `${stake.toFixed(2)}% of bankroll`,
+        tier,
+        edge,
+        ev,
+        impliedChance,
+        fairChance,
+        reason: `Market implied chance ${impliedChance.toFixed(1)}% (1 / decimal odds). Fair de-vigged chance ${fairChance.toFixed(1)}%. Canonical edge ${edge >= 0 ? '+' : ''}${edge.toFixed(2)} percentage points; expected value ${ev >= 0 ? '+' : ''}${ev.toFixed(2)}%.`,
+    };
+}
+
+function recommendationBlock(rec, m) {
+    const recommendation = recommendationFromRecord(rec, m);
+    const statusClass = recommendation.status === 'BET' ? 'pos' : 'neg';
+    const favorite = [
+        { key: 'H', label: m.home_team, prob: m.home_win_prob },
+        { key: 'D', label: 'Draw', prob: m.draw_prob },
+        { key: 'A', label: m.away_team, prob: m.away_win_prob },
+    ].sort((a, b) => b.prob - a.prob)[0];
+    return `
+      <div class="card full-card" style="margin-bottom:20px;">
+        <div class="card-label">Bet Recommendation — which team/outcome and how</div>
+        <div style="display:grid; grid-template-columns:minmax(220px,1fr) minmax(260px,1.4fr); gap:16px;">
+          <div>
+            <div style="font-size:12px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.06em;">Model favorite</div>
+            <div style="font-size:20px;font-weight:700;margin-top:5px;">${escapeHtml(favorite.label)} · ${(favorite.prob * 100).toFixed(1)}%</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:8px;">This is a probability ranking, not a bet recommendation.</div>
+          </div>
+          <div style="border-left:1px solid var(--border);padding-left:16px;">
+            <div style="font-size:12px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.06em;">${recommendation.status}</div>
+            <div class="${statusClass}" style="font-size:19px;font-weight:700;margin-top:5px;">${escapeHtml(recommendation.selection)}</div>
+            <div style="font-size:13px;line-height:1.55;margin-top:8px;">${escapeHtml(recommendation.how)}</div>
+            <div style="font-size:13px;margin-top:8px;"><b>Stake:</b> ${escapeHtml(recommendation.stake)} · <b>Tier:</b> ${escapeHtml(recommendation.tier)}</div>
+            ${recommendation.status === 'BET' ? `<div style="font-size:12px;color:var(--text-dim);margin-top:6px;">Lower decimal odds mean higher bookmaker-implied chance: ${recommendation.impliedChance.toFixed(1)}% at these odds. Fair de-vigged chance: ${recommendation.fairChance.toFixed(1)}%.</div>` : ''}
+            <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">${escapeHtml(recommendation.reason)}</div>
+          </div>
+        </div>
+      </div>`;
+}
+
+function balancedMarketAlternatives(rec, m) {
+    const odds = rec.odds || {};
+    const homeOdds = Number(odds.home || 0);
+    const drawOdds = Number(odds.draw || 0);
+    const awayOdds = Number(odds.away || 0);
+    const validOdds = [homeOdds, drawOdds, awayOdds].every(o => o > 1);
+    if (!validOdds) return '';
+
+    const homeAwayClose = homeOdds > 0 && awayOdds > 0
+        && Math.abs(homeOdds - awayOdds) / Math.max(homeOdds, awayOdds) <= 0.15;
+    const oddsSorted = [homeOdds, drawOdds, awayOdds].sort((a, b) => a - b);
+    const oddsMedian = oddsSorted[1];
+    const allThreeClose = (Math.max(homeOdds, drawOdds, awayOdds) - Math.min(homeOdds, drawOdds, awayOdds)) / oddsMedian <= 0.20;
+    if (!homeAwayClose && !allThreeClose) return '';
+
+    const homeProb = Number(m.home_win_prob || 0);
+    const drawProb = Number(m.draw_prob || 0);
+    const awayProb = Number(m.away_win_prob || 0);
+    const bttsProb = Number(m.btts_yes_prob || 0);
+    const alternatives = [
+        { label: 'Goal-goal / BTTS Yes', probability: bttsProb },
+        { label: 'Double chance 1X', probability: homeProb + drawProb },
+        { label: 'Double chance X2', probability: drawProb + awayProb },
+        { label: 'Double chance 12', probability: homeProb + awayProb },
+    ];
+    const closeDescription = homeAwayClose && allThreeClose
+        ? 'Home/away and all three 1X2 odds are close'
+        : homeAwayClose
+            ? 'Home and away odds are close'
+            : 'All three 1X2 odds are close';
+    return `
+      <div class="card full-card" style="margin-bottom:20px;">
+        <div class="card-label">Balanced-market alternatives — close 1X2 odds</div>
+        <div style="font-size:12px;color:var(--text-dim);margin-bottom:12px;">
+          ${closeDescription}. A balanced match can make goal-goal (BTTS Yes) or double chance worth checking.
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+          ${alternatives.map(item => `
+            <div style="border:1px solid var(--border);border-radius:6px;padding:10px;">
+              <div style="font-size:12px;color:var(--text-dim);">${escapeHtml(item.label)}</div>
+              <div style="font-size:18px;font-weight:700;margin-top:4px;">${(item.probability * 100).toFixed(1)}%</div>
+            </div>`).join('')}
+        </div>
+        <div style="font-size:12px;color:var(--text-dim);margin-top:10px;">
+          These are model probabilities only. BTTS and double-chance odds are not supplied, so this panel does not recommend a stake. Check verified odds for that exact market before betting.
+        </div>
+      </div>`;
+}
+
+function poissonPmf(k, lambda) {
+    if (k < 0 || lambda < 0) return 0;
+    let value = Math.exp(-lambda);
+    for (let i = 1; i <= k; i++) value *= lambda / i;
+    return value;
+}
+
+function totalGoalsDistribution(expectedHome, expectedAway, maxGoals = 12) {
+    const probabilities = Array(maxGoals + 1).fill(0);
+    for (let homeGoals = 0; homeGoals <= maxGoals; homeGoals++) {
+        const homeP = poissonPmf(homeGoals, expectedHome);
+        for (let awayGoals = 0; awayGoals <= maxGoals; awayGoals++) {
+            const total = homeGoals + awayGoals;
+            if (total <= maxGoals) {
+                probabilities[total] += homeP * poissonPmf(awayGoals, expectedAway);
+            }
+        }
+    }
+    probabilities[maxGoals] += Math.max(0, 1 - probabilities.reduce((sum, value) => sum + value, 0));
+    return probabilities;
+}
+
+function goalsMarketProbabilities(m) {
+    const expectedHome = Number(m.expected_home_goals || 0);
+    const expectedAway = Number(m.expected_away_goals || 0);
+    if (!(expectedHome > 0) || !(expectedAway > 0)) return [];
+    const distribution = totalGoalsDistribution(expectedHome, expectedAway);
+    const cumulative = [];
+    let running = 0;
+    distribution.forEach((probability, goals) => {
+        running += probability;
+        cumulative[goals] = running;
+    });
+    const thresholds = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5];
+    return thresholds.map(threshold => {
+        const wholeGoals = Math.floor(threshold);
+        let under = cumulative[wholeGoals] || 0;
+        let over = Math.max(0, 1 - under);
+        if (threshold === 2.5 && Number(m.over_2_5_prob) > 0) {
+            over = Number(m.over_2_5_prob);
+            under = 1 - over;
+        }
+        return { threshold, over, under };
+    });
+}
+
+function goalsMarketBlock(m) {
+    const markets = goalsMarketProbabilities(m);
+    if (!markets.length) return '';
+    return `
+      <div class="card full-card" style="margin-bottom:20px;">
+        <div class="card-label">Over / Under goals probabilities</div>
+        <div style="font-size:12px;color:var(--text-dim);margin-bottom:12px;">
+          Probabilities for total match goals. Over 0.5 means at least 1 goal; Under 0.5 means 0 goals. Over 1.5 means at least 2 goals; Under 1.5 means 0 or 1 goal.
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;">
+          ${markets.map(item => `
+            <div style="border:1px solid var(--border);border-radius:6px;padding:10px;">
+              <div style="font-size:12px;color:var(--text-dim);">Over / Under ${item.threshold.toFixed(1)}</div>
+              <div style="font-size:15px;font-weight:700;margin-top:5px;">Over ${(item.over * 100).toFixed(1)}%</div>
+              <div style="font-size:13px;color:var(--text-dim);margin-top:3px;">Under ${(item.under * 100).toFixed(1)}%</div>
+            </div>`).join('')}
+        </div>
+        <div style="font-size:12px;color:var(--text-dim);margin-top:10px;">
+          Calculated from the model's expected home and away goals. Over 2.5 uses the current model's Dixon-Coles-adjusted probability. Other thresholds use independent Poisson total-goals probabilities.
+        </div>
+      </div>`;
+}
+
 function renderSidebar() {
     matchCountEl.textContent = matches.length;
     matchListEl.innerHTML = '';
@@ -279,31 +488,9 @@ function renderMain() {
       </div>
     </div>
 
-    <div class="card full-card" style="margin-bottom: 20px;">
-      <div class="card-label">🏆 Analysed Game Prediction & Suggested Bet Summary</div>
-      <div class="table-scroll">
-        <table class="edge-table" style="width: 100%;">
-          <thead>
-            <tr>
-              <th>Match / Fixture</th>
-              <th>Possible Winning Team</th>
-              <th>Winning Prob %</th>
-              <th>Best Scraped Odds</th>
-              <th>Suggested Bet to Place</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><b>${escapeHtml(m.home_team)} vs ${escapeHtml(m.away_team)}</b></td>
-              <td>🏆 <b>${m.home_win_prob >= m.away_win_prob ? escapeHtml(m.home_team) : escapeHtml(m.away_team)}</b></td>
-              <td><b>${(Math.max(m.home_win_prob, m.away_win_prob, m.draw_prob) * 100).toFixed(1)}%</b></td>
-              <td><b>${rec.best_available_odds && rec.best_available_odds.home ? rec.best_available_odds.home.odd : (rec.odds && rec.odds.home ? rec.odds.home : 'N/A')}</b></td>
-              <td>🎯 <b>${m.home_win_prob >= m.away_win_prob ? escapeHtml(m.home_team) + ' Win' : escapeHtml(m.away_team) + ' Win'}</b> &nbsp; <span style="background:var(--cyan); color:#000; padding:2px 6px; border-radius:4px; font-weight:bold; font-size:11px;">${rec.confidence_tier || 'VALUE'}</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    ${recommendationBlock(rec, m)}
+    ${balancedMarketAlternatives(rec, m)}
+    ${goalsMarketBlock(m)}
 
     <div class="grid">
       <div class="card gauge-card">

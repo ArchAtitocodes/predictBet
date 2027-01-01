@@ -140,6 +140,20 @@ def _require_verified_form(form: Any, team_label: str) -> TeamForm:
     return form
 
 
+def _canonical_contract(model: Any, odds_home: float, odds_draw: float, odds_away: float) -> Dict[str, Any]:
+    """Build the canonical market recommendation for a model and decimal odds."""
+    return canonical_prediction_dict(
+        raw_probabilities={
+            "H": model.home_win_prob,
+            "D": model.draw_prob,
+            "A": model.away_win_prob,
+        },
+        odds={"H": odds_home, "D": odds_draw, "A": odds_away},
+        confidence=model.confidence_score(),
+        data_grade="B",
+    )
+
+
 @app.middleware("http")
 async def _api_key_guard(request: Request, call_next):
     """Enforce optional API-key auth when PREDICTBET_API_KEY is configured."""
@@ -167,15 +181,11 @@ def manual_predict(payload: Dict[str, Any] = Body(...)):
         league_away = float(payload.get("league_away", 1.15))
         home_advantage = float(payload.get("home_advantage", 1.0))
         model = build_model(home, away, league_home, league_away, home_advantage=home_advantage)
-        canonical = canonical_prediction_dict(
-            raw_probabilities={"H": model.home_win_prob, "D": model.draw_prob, "A": model.away_win_prob},
-            odds={
-                "H": float(payload.get("odds_home", 0) or 0),
-                "D": float(payload.get("odds_draw", 0) or 0),
-                "A": float(payload.get("odds_away", 0) or 0),
-            },
-            confidence=model.confidence_score(),
-            data_grade="B",
+        canonical = _canonical_contract(
+            model,
+            float(payload.get("odds_home", 0) or 0),
+            float(payload.get("odds_draw", 0) or 0),
+            float(payload.get("odds_away", 0) or 0),
         )
         SOURCE_STATUS.record_success("manual_predict", (time.perf_counter() - t0) * 1000)
         return {
@@ -185,6 +195,11 @@ def manual_predict(payload: Dict[str, Any] = Body(...)):
             "confidence_score": model.confidence_score(),
             "data_quality_note": model.data_quality_note(),
             "canonical_contract": canonical,
+            "odds": {
+                "home": float(payload.get("odds_home", 0) or 0),
+                "draw": float(payload.get("odds_draw", 0) or 0),
+                "away": float(payload.get("odds_away", 0) or 0),
+            },
             "market_comparison": compare_to_market(
                 model,
                 float(payload.get("odds_home", 0) or 0),
@@ -349,12 +364,14 @@ def scrape(
         if odds_home and odds_draw and odds_away:
             market_comp = compare_to_market(model, odds_home, odds_draw, odds_away)
 
+        canonical = _canonical_contract(model, odds_home or 0, odds_draw or 0, odds_away or 0)
         return {
             "match_label": f"{home_form.team_name} vs {away_form.team_name}",
             "match_date": match_date,
             "model": model.__dict__,
             "confidence_score": model.confidence_score(),
             "data_quality_note": model.data_quality_note(),
+            "canonical_contract": canonical,
             "market_comparison": market_comp,
             "heatmap_file": heatmap_file,
             "pandas_validation": pandas_validation,
@@ -434,12 +451,14 @@ def betika_scrape(
         if odds_home and odds_draw and odds_away:
             market_comp = compare_to_market(model, odds_home, odds_draw, odds_away)
 
+        canonical = _canonical_contract(model, odds_home or 0, odds_draw or 0, odds_away or 0)
         return {
             "match_label": f"{home_form.team_name} vs {away_form.team_name}",
             "match_date": match_date,
             "model": model.__dict__,
             "confidence_score": model.confidence_score(),
             "data_quality_note": model.data_quality_note(),
+            "canonical_contract": canonical,
             "market_comparison": market_comp,
             "heatmap_file": heatmap_file,
             "pandas_validation": pandas_validation,

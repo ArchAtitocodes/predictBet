@@ -32,6 +32,30 @@ class TestHealthEndpoint:
         assert "service" in data
 
 
+class TestManualPredictionEndpoint:
+    def test_manual_prediction_returns_canonical_bet_contract(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).post("/api/manual/predict", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "home_scored": [2, 1, 3],
+            "home_conceded": [1, 1, 0],
+            "away_scored": [1, 0, 1],
+            "away_conceded": [1, 2, 1],
+            "odds_home": 2.10,
+            "odds_draw": 3.40,
+            "odds_away": 3.60,
+        })
+        assert response.status_code == 200
+        contract = response.json()["canonical_contract"]
+        assert contract["best_outcome"] in {"H", "D", "A", "NONE"}
+        assert contract["tier"] in {"LOCK", "STRONG", "VALUE", "LEAN", "NO_BET"}
+        assert contract["stake_pct"] >= 0
+        assert set(contract["probabilities"]) == {"H", "D", "A"}
+        assert response.json()["odds"] == {"home": 2.10, "draw": 3.40, "away": 3.60}
+
+
 class TestGoogleSearchEndpoint:
     def test_google_search_requires_query(self):
         from server import app

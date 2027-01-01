@@ -679,7 +679,7 @@ class BetikaClient:
         except Exception:
             result = self._fallback_or_stale(cache_key, "pre")
             if not result:
-                raise
+                return []
         _cache.set(cache_key, result, ttl=300)
         return result
 
@@ -707,7 +707,7 @@ class BetikaClient:
         except Exception:
             all_matches = self._fallback_or_stale(cache_key, "pre")
             if not all_matches:
-                raise
+                return []
 
         _cache.set(cache_key, all_matches, ttl=300)
         return all_matches

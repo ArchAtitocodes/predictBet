@@ -6,11 +6,17 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
+try:
+    from .performance import TTLCache, bootstrap_database_indexes
+except ImportError:
+    from performance import TTLCache, bootstrap_database_indexes
+
 
 class SourceStatusStore:
     def __init__(self, db_path: str = "eqfbis_source_status.sqlite3"):
         self.db_path = db_path
         self._lock = threading.Lock()
+        self._report_cache = TTLCache(max_size=32, default_ttl=1.0)
         with sqlite3.connect(db_path, timeout=15.0) as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("""
@@ -25,6 +31,7 @@ class SourceStatusStore:
                     updated_at REAL NOT NULL
                 )
             """)
+        bootstrap_database_indexes(db_path)
 
     def record_success(self, source: str, latency_ms: Optional[float] = None):
         now = time.time()
@@ -37,6 +44,7 @@ class SourceStatusStore:
                     last_latency_ms=COALESCE(?, source_status.last_latency_ms),
                     last_error=NULL, updated_at=?, failure_count=0
                 """, (source, now, latency_ms, now, now, latency_ms, now))
+        self._report_cache.clear()
 
     def record_failure(self, source: str, error: Exception | str, latency_ms: Optional[float] = None):
         now = time.time()
@@ -51,8 +59,12 @@ class SourceStatusStore:
                     last_latency_ms=COALESCE(?, source_status.last_latency_ms),
                     last_error=?, updated_at=?
                 """, (source, now, latency_ms, message, now, now, latency_ms, message, now))
+        self._report_cache.clear()
 
     def report(self) -> Dict[str, Any]:
+        cached = self._report_cache.get("report")
+        if cached is not None:
+            return {k: dict(v) for k, v in cached.items()}
         now = time.time()
         with self._lock:
             with sqlite3.connect(self.db_path, timeout=15.0) as conn:
@@ -66,7 +78,8 @@ class SourceStatusStore:
                 "last_error": r[6], "updated_at": r[7],
                 "freshness_seconds": age,
             }
-        return result
+        self._report_cache.set("report", result)
+        return {k: dict(v) for k, v in result.items()}
 
 
 SOURCE_STATUS = SourceStatusStore()

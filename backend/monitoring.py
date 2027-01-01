@@ -28,6 +28,11 @@ import logging
 import math
 import sqlite3
 import threading
+
+try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -239,6 +244,7 @@ class AlertLog:
                     )
                 """)
                 conn.commit()
+        bootstrap_database_indexes(self.db_path)
 
     def append(self, alert: Alert):
         with self._lock:

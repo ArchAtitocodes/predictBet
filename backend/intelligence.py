@@ -55,6 +55,11 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
+
+try:
     from scipy.optimize import minimize
     from scipy.stats import poisson as _sp_poisson
 except ImportError:
@@ -273,6 +278,7 @@ class PredictionLedger:
                     )
                 """)
                 conn.commit()
+        bootstrap_database_indexes(self.db_path)
 
     def log(self, model: MatchModelResult, agreement_score: float = 1.0) -> int:
         with self._lock:

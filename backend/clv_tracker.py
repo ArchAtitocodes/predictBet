@@ -17,6 +17,11 @@ import time
 from contextlib import closing
 from typing import Any, Dict, List, Optional
 
+try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
+
 
 class CLVTracker:
     """Thread-safe SQLite store for CLV and realized betting performance."""
@@ -52,6 +57,7 @@ class CLVTracker:
                     """
                 )
                 conn.commit()
+        bootstrap_database_indexes(self.db_path)
 
     @staticmethod
     def compute_clv_pct(taken_odds: float, closing_odds: float) -> float:

@@ -13,6 +13,11 @@ import threading
 from dataclasses import dataclass
 from typing import Optional
 
+try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
+
 
 @dataclass
 class Migration:
@@ -64,6 +69,7 @@ class MigrationRunner:
     def run(self):
         pending = [m for m in _MIGRATIONS if m.version not in self.applied_versions()]
         if not pending:
+            bootstrap_database_indexes(self.db_path)
             return {"status": "ok", "applied": 0}
 
         with self._lock:
@@ -78,6 +84,7 @@ class MigrationRunner:
                         conn.commit()
                     except Exception:
                         continue
+        bootstrap_database_indexes(self.db_path)
         return {"status": "ok", "applied": len(pending)}
 
 

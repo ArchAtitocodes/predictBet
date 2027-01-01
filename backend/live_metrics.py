@@ -8,11 +8,17 @@ import threading
 import time
 from typing import Any, Dict
 
+try:
+    from .performance import TTLCache, bootstrap_database_indexes
+except ImportError:
+    from performance import TTLCache, bootstrap_database_indexes
+
 
 class LiveMetricsStore:
     def __init__(self, db_path: str = "eqfbis_live_metrics.sqlite3"):
         self.db_path = db_path
         self._lock = threading.Lock()
+        self._metrics_cache = TTLCache(max_size=64, default_ttl=2.0)
         with sqlite3.connect(db_path, timeout=15.0) as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("""
@@ -25,6 +31,7 @@ class LiveMetricsStore:
                     settled_at REAL
                 )
             """)
+        bootstrap_database_indexes(db_path)
 
     def record(self, model_name: str, probabilities: Dict[str, float]) -> int:
         with self._lock:
@@ -33,6 +40,7 @@ class LiveMetricsStore:
                     "INSERT INTO live_predictions(created_at,model_name,probabilities) VALUES(?,?,?)",
                     (time.time(), model_name, json.dumps(probabilities, sort_keys=True)),
                 )
+                self._metrics_cache.clear()
                 return cur.lastrowid or 0
 
     def settle(self, prediction_id: int, actual_result: str):
@@ -46,8 +54,13 @@ class LiveMetricsStore:
                 )
                 if cur.rowcount != 1:
                     raise ValueError("prediction not pending or does not exist")
+        self._metrics_cache.clear()
 
     def metrics(self, model_name: str | None = None) -> Dict[str, Any]:
+        cache_key = f"metrics:{model_name or '*'}"
+        cached = self._metrics_cache.get(cache_key)
+        if cached is not None:
+            return dict(cached)
         sql = "SELECT probabilities,actual_result FROM live_predictions WHERE actual_result IS NOT NULL"
         params = ()
         if model_name:
@@ -68,9 +81,11 @@ class LiveMetricsStore:
             p = max(min(values[{"H": 0, "D": 1, "A": 2}[actual]], 1 - 1e-6), 1e-6)
             log_loss += -math.log(p)
         n = len(rows)
-        return {
+        result = {
             "status": "ok" if n >= 20 else "insufficient_data",
             "n": n,
             "brier_score": round(brier / n, 4),
             "log_loss": round(log_loss / n, 4),
         }
+        self._metrics_cache.set(cache_key, result)
+        return result

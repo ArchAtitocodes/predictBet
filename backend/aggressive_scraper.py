@@ -83,6 +83,11 @@ else:
     )
     from fault_tolerance import CircuitBreaker, CircuitBreakerOpenError, RetryConfig, retry
 
+try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
+
 _logger = logging.getLogger("predictbet.aggressive_scraper")
 
 # ---------------------------------------------------------------------------
@@ -1652,6 +1657,7 @@ class OddsLineMovementEngine:
                 conn.commit()
             finally:
                 conn.close()
+        bootstrap_database_indexes(self.db_path)
 
     @staticmethod
     def _match_key(home_team: str, away_team: str) -> str:
@@ -1823,6 +1829,18 @@ class AggressiveMatchIntelCollector:
         espn_event_id: str = "",
         venue_hint: str = "",
     ) -> AggressiveMatchBundle:
+        try:
+            from .performance import GAME_ANALYSIS_CACHE
+        except ImportError:
+            from performance import GAME_ANALYSIS_CACHE
+        cache_key = (
+            f"aggressive:{home_team.lower().strip()}|{away_team.lower().strip()}|"
+            f"{league_slug}|{espn_event_id}|{venue_hint}"
+        )
+        cached = GAME_ANALYSIS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
         t0 = time.time()
         bundle = AggressiveMatchBundle(
             home_team=home_team,
@@ -1932,6 +1950,7 @@ class AggressiveMatchIntelCollector:
 
         bundle.source_telemetry = telemetry
         bundle.total_latency_ms = round((time.time() - t0) * 1000, 1)
+        GAME_ANALYSIS_CACHE.cache(cache_key, bundle, ttl=90.0)
         return bundle
 
     def batch_collect(

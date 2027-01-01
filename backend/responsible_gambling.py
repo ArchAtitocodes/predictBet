@@ -6,6 +6,11 @@ import threading
 import time
 from typing import Any, Dict
 
+try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
+
 
 class ResponsibleGamblingStore:
     def __init__(self, db_path: str = "eqfbis_responsible.sqlite3"):
@@ -24,6 +29,7 @@ class ResponsibleGamblingStore:
                     updated_at REAL NOT NULL
                 )
             """)
+        bootstrap_database_indexes(db_path)
 
     def set_limits(self, user_id: str, session_limit_minutes: int = 0, loss_limit_amount: float = 0):
         if session_limit_minutes < 0 or loss_limit_amount < 0:

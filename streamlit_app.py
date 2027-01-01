@@ -96,6 +96,7 @@ from backend.intelligence import (
     PredictionLedger,
 )
 from backend.contracts import canonical_stake, canonical_prediction_dict
+from backend.performance import GAME_ANALYSIS_CACHE
 from backend.source_status import SOURCE_STATUS
 from backend.aiBetModel.integration import (
     build_market_assessments,
@@ -610,6 +611,19 @@ def _insufficient_data_record(
 def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d: float = 0, odds_a: float = 0,
                         decay: float = 0.92, shrinkage_k: float = 6.0, home_advantage: float = 1.0,
                         fixture: Optional[dict] = None):
+    fixture_event = str(fixture.get("espn_event_id", "")) if fixture else ""
+    fixture_venue = str(fixture.get("venue", "")) if fixture else ""
+    fixture_match = str(fixture.get("match_id", "")) if fixture else ""
+    cache_key = (
+        f"streamlit:{home_name.lower().strip()}|{away_name.lower().strip()}|"
+        f"{(fixture.get('competition_name') or fixture.get('league_slug') or 'eng.1') if fixture else 'eng.1'}|"
+        f"{odds_h}|{odds_d}|{odds_a}|{decay}|{shrinkage_k}|{home_advantage}|"
+        f"{fixture_match}|{fixture_event}|{fixture_venue}"
+    )
+    cached = GAME_ANALYSIS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     espn = ESPNScraperClient()
     home_results = _search_espn_team_variants(espn, home_name)
     away_results = _search_espn_team_variants(espn, away_name)
@@ -647,13 +661,15 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
             missing.append(home_name)
         if away_form.matches_played == 0:
             missing.append(away_name)
-        return _insufficient_data_record(
+        insufficient = _insufficient_data_record(
             home_name, away_name, odds_h, odds_d, odds_a, resolved_league,
             home_intel, away_intel,
             f"No verified match history found for {', '.join(missing)} (data never fabricated).",
             sample_home=home_form.matches_played,
             sample_away=away_form.matches_played,
         )
+        GAME_ANALYSIS_CACHE.cache(cache_key, insufficient, ttl=60.0)
+        return insufficient
 
     model = build_model(home_form, away_form, league_home, league_away,
                         home_advantage=home_advantage, decay=decay, shrinkage_k=shrinkage_k)
@@ -1044,6 +1060,7 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         SOURCE_STATUS.record_failure("pipeline_v2", ex)
 
     result["prediction_card_object"] = card.__dict__
+    GAME_ANALYSIS_CACHE.cache(cache_key, result, ttl=90.0)
     return result
 
 

@@ -351,6 +351,12 @@ class ScraperCache:
         self.db_path = db_path
         self.default_ttl = default_ttl
         self._lock = threading.Lock()
+        try:
+            from .performance import TTLCache, bootstrap_database_indexes
+        except ImportError:
+            from performance import TTLCache, bootstrap_database_indexes
+        self._memory = TTLCache(max_size=4096, default_ttl=default_ttl)
+        self._bootstrap_indexes = bootstrap_database_indexes
         self._init_db()
 
     def _init_db(self):
@@ -374,8 +380,12 @@ class ScraperCache:
                     )
                 """)
                 conn.commit()
+            self._bootstrap_indexes(self.db_path)
 
     def get(self, key: str) -> Optional[dict]:
+        memory = self._memory.get(key)
+        if memory is not None:
+            return memory
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
                 row = conn.execute(
@@ -388,10 +398,14 @@ class ScraperCache:
         if time.time() - fetched_at > ttl:
             self.delete(key)
             return None
-        return json.loads(value)
+        result = json.loads(value)
+        remaining = max(0.0, fetched_at + ttl - time.time())
+        self._memory.set(key, result, ttl=remaining)
+        return result
 
     def set(self, key: str, value: dict, ttl: Optional[float] = None):
         ttl = ttl if ttl is not None else self.default_ttl
+        self._memory.set(key, value, ttl=ttl)
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute(
@@ -401,12 +415,14 @@ class ScraperCache:
                 conn.commit()
 
     def delete(self, key: str):
+        self._memory.delete(key)
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute("DELETE FROM cache WHERE key = ?", (key,))
                 conn.commit()
 
     def clear(self):
+        self._memory.clear()
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute("DELETE FROM cache")
@@ -790,6 +806,13 @@ class ESPNScraperClient:
     def search_team(self, query: str) -> list[dict]:
         if not self.available or requests is None:
             return []
+        try:
+            from .performance import SCRAPING_LOOKUP
+        except ImportError:
+            from performance import SCRAPING_LOOKUP
+        cached = SCRAPING_LOOKUP.team_lookup(query)
+        if cached:
+            return cached if isinstance(cached, list) else [cached]
         url = "https://site.web.api.espn.com/apis/search/v2"
         params = {"query": query, "limit": 20, "type": "team"}
         try:
@@ -819,6 +842,8 @@ class ESPNScraperClient:
                                 "subtitle": content.get("subtitle", "Soccer"),
                                 "source": "espn",
                             })
+            for result in results:
+                SCRAPING_LOOKUP.index_team(str(result.get("name", "")), result)
             return results
         except Exception:
             return []
@@ -827,6 +852,11 @@ class ESPNScraperClient:
                              limit: int = 10) -> TeamForm:
         if not self.available:
             raise RuntimeError("'requests' package is missing.")
+
+        cache_key = f"espn:form:{team_id}:{league_slug}:{limit}"
+        cached = _cache.get(cache_key)
+        if cached:
+            return TeamForm(**cached)
 
         current_year = datetime.now().year
         all_completed_events = []
@@ -890,16 +920,23 @@ class ESPNScraperClient:
                 scored.append(ev["away_score"])
                 conceded.append(ev["home_score"])
 
-        return TeamForm(
+        form = TeamForm(
             team_name=team_name,
             matches_played=len(scored),
             goals_scored=scored,
             goals_conceded=conceded,
         )
+        _cache.set(cache_key, form.__dict__, ttl=600)
+        return form
 
     def fetch_league_averages(self, league_slug: str) -> tuple[float, float]:
         if not self.available or requests is None:
             return (1.45, 1.15)
+
+        cache_key = f"espn:league_avg:{league_slug}"
+        cached = _cache.get(cache_key)
+        if isinstance(cached, list) and len(cached) == 2:
+            return (float(cached[0]), float(cached[1]))
 
         for season_year in [2026, 2025, 2024]:
             url = (f"https://site.api.espn.com/apis/v2/sports/soccer/"
@@ -935,7 +972,9 @@ class ESPNScraperClient:
                 total_matches = total_gp / 2
                 if total_matches > 0:
                     avg_goals = total_gf / total_matches
-                    return (avg_goals * 0.56, avg_goals * 0.44)
+                    result = (avg_goals * 0.56, avg_goals * 0.44)
+                    _cache.set(cache_key, list(result), ttl=3600)
+                    return result
             except Exception:
                 continue
         return (1.45, 1.15)
@@ -3608,6 +3647,19 @@ class DeepMatchAnalyzer:
                 odds_draw: Optional[float] = None,
                 odds_away: Optional[float] = None) -> MatchAnalysisReport:
         """Run deep analysis collecting data in parallel from all sources."""
+        cache_key = ""
+        if home_form is None and away_form is None:
+            cache_key = (
+                f"deep:{home_team.lower().strip()}|{away_team.lower().strip()}|"
+                f"{league_slug}|{odds_home}|{odds_draw}|{odds_away}"
+            )
+            try:
+                from .performance import GAME_ANALYSIS_CACHE
+            except ImportError:
+                from performance import GAME_ANALYSIS_CACHE
+            cached = GAME_ANALYSIS_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
         report = MatchAnalysisReport(
             home_team=home_team,
             away_team=away_team,
@@ -3622,6 +3674,8 @@ class DeepMatchAnalyzer:
         if not home_form or not away_form:
             report.errors_encountered.append("Could not fetch form for one or both teams")
             report.data_quality = "insufficient"
+            if cache_key:
+                GAME_ANALYSIS_CACHE.cache(cache_key, report, ttl=90.0)
             return report
 
         # --- Parallel data collection ---

@@ -42,6 +42,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+try:
+    from .performance import TTLCache, bootstrap_database_indexes
+except ImportError:
+    from performance import TTLCache, bootstrap_database_indexes
+
 _logger = logging.getLogger(__name__)
 
 
@@ -64,6 +69,7 @@ class CalibrationStore:
     def __init__(self, db_path: str = "eqfbis_calibration.sqlite3"):
         self.db_path = db_path
         self._lock = threading.Lock()
+        self._sample_cache = TTLCache(max_size=128, default_ttl=30.0)
         self._init_db()
 
     def _init_db(self):
@@ -94,6 +100,7 @@ class CalibrationStore:
                     )
                 """)
                 conn.commit()
+        bootstrap_database_indexes(self.db_path)
 
     def add_sample(self, sample: CalibrationSample):
         with self._lock:
@@ -105,8 +112,13 @@ class CalibrationStore:
                      sample.model_name, sample.created_at),
                 )
                 conn.commit()
+        self._sample_cache.clear()
 
     def get_samples(self, outcome: str = "", model_name: str = "") -> list[CalibrationSample]:
+        cache_key = f"{outcome}:{model_name}"
+        cached = self._sample_cache.get(cache_key)
+        if cached is not None:
+            return list(cached)
         with self._lock:
             with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
                 query = "SELECT model_prob, actual, outcome, model_name, created_at FROM calibration_samples WHERE 1=1"
@@ -119,8 +131,10 @@ class CalibrationStore:
                     params.append(model_name)
                 rows = conn.execute(query, params).fetchall()
 
-        return [CalibrationSample(model_prob=r[0], actual=r[1], outcome=r[2],
-                                  model_name=r[3], created_at=r[4]) for r in rows]
+        samples = [CalibrationSample(model_prob=r[0], actual=r[1], outcome=r[2],
+                                     model_name=r[3], created_at=r[4]) for r in rows]
+        self._sample_cache.set(cache_key, samples)
+        return list(samples)
 
     def export_json(self, path: Optional[str] = None) -> str:
         """Serialize calibration samples to JSON for backup/migration."""

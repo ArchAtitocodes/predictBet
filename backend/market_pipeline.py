@@ -72,6 +72,11 @@ try:
 except Exception:
     from scraper import _cache, devig_1x2, BetikaClient, FootballDataClient, TeamForm, build_model, MatchModelResult
 
+try:
+    from .performance import bootstrap_database_indexes
+except ImportError:
+    from performance import bootstrap_database_indexes
+
 _logger = logging.getLogger(__name__)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; EQFBIS-Research/1.0)"}
 
@@ -766,6 +771,7 @@ class VersionedPredictionLedger:
                         pass  # column already exists
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_version_result ON predictions(model_version, actual_result)")
                 conn.commit()
+        bootstrap_database_indexes(self.db_path)
 
     def log(self, model, model_version: str, agreement_score: float = 1.0) -> int:
         with self._lock:
@@ -850,6 +856,7 @@ class OddsMovementTracker:
                 """)
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_fixture_key ON odds_snapshots(fixture_key)")
                 conn.commit()
+        bootstrap_database_indexes(self.db_path)
 
     @staticmethod
     def fixture_key(home_team: str, away_team: str, date: str) -> str:

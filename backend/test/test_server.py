@@ -32,6 +32,32 @@ class TestHealthEndpoint:
         assert "service" in data
 
 
+class TestGoogleSearchEndpoint:
+    def test_google_search_requires_query(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).get("/api/google/search?q=")
+        assert response.status_code == 422
+
+    def test_google_search_returns_report(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        import google_scraper
+        monkeypatch.setattr(
+            google_scraper,
+            "google_html_search",
+            lambda query, limit=20: {
+                "status": "ok",
+                "query": query,
+                "results": [{"title": "Result", "url": "https://example.com", "snippet": ""}],
+                "result_count": 1,
+            },
+        )
+        response = TestClient(app).get("/api/google/search?q=Arsenal&limit=5")
+        assert response.status_code == 200
+        assert response.json()["result_count"] == 1
+
+
 class TestReleaseGateEndpoint:
     def test_unsigned_release_evidence_is_blocked(self):
         from server import app

@@ -123,7 +123,7 @@ from backend.quant_engine import (
     build_optimal_parlay,
     run_fduk_rolling_backtest,
 )
-from backend.pdf_report import build_pdf
+from backend.pdf_report import build_dashboard_pdf, build_pdf
 
 # ---------------------------------------------------------------------------
 # Theme system
@@ -1770,6 +1770,17 @@ def render_value_bets_dashboard():
             st.download_button("Download CSV", data=csv, file_name="value_bets.csv", mime="text/csv")
             json_data = json.dumps(preds, default=str, indent=2).encode("utf-8")
             st.download_button("Download JSON", data=json_data, file_name="predictions_session.json", mime="application/json")
+            try:
+                dashboard_pdf = build_dashboard_pdf(preds)
+                st.download_button(
+                    "Download Full Dashboard PDF",
+                    data=dashboard_pdf,
+                    file_name="predictbet_dashboard_report.pdf",
+                    mime="application/pdf",
+                    key="btn_dashboard_pdf",
+                )
+            except Exception as ex:
+                st.caption(f"Dashboard PDF unavailable: {ex}")
 
         if not df.empty:
             selected = st.selectbox("Select match for deep analysis", options=df["match_label"].tolist(), index=0, key="val_select")
@@ -2261,6 +2272,56 @@ def render_historical_performance():
 # ---------------------------------------------------------------------------
 # Page: Team Intel
 # ---------------------------------------------------------------------------
+
+def render_google_search():
+    st.markdown('<div class="main-header">Google Web Search</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sub-header">Public Google HTML search for team/player/news and general web research</div>',
+        unsafe_allow_html=True,
+    )
+    st.warning(
+        "This uses public Google HTML scraping. Google may block/captcha requests and "
+        "may prohibit automated scraping under its terms. No captcha/auth bypass is attempted."
+    )
+    scope = st.selectbox(
+        "Search scope",
+        ["General web", "Team/player/news"],
+        key="google_scope",
+    )
+    query = st.text_input("Search query", key="google_query", placeholder="e.g. Arsenal injury latest")
+    limit = st.slider("Maximum results", 5, 50, 20, key="google_limit")
+    if st.button("Search Google", type="primary", key="btn_google_search") and query:
+        from backend.google_scraper import google_html_search
+        effective_query = query
+        if scope == "Team/player/news":
+            effective_query = f"{query} football team player injury news"
+        with st.spinner("Scraping public Google HTML..."):
+            report = google_html_search(effective_query, limit=limit)
+        st.session_state["google_search_report"] = report
+    report = st.session_state.get("google_search_report")
+    if report:
+        status = report.get("status")
+        if status == "ok":
+            st.success(f"Found {report.get('result_count', 0)} results")
+            results = report.get("results", [])
+            if results:
+                st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+                csv = pd.DataFrame(results).to_csv(index=False).encode("utf-8")
+                st.download_button(
+                    "Download Google Results CSV",
+                    data=csv,
+                    file_name="google_search_results.csv",
+                    mime="text/csv",
+                    key="btn_google_csv",
+                )
+        elif status == "blocked":
+            st.error(report.get("error", "Google blocked the request"))
+        elif status == "no_results":
+            st.info("Google HTML returned no parseable results.")
+        else:
+            st.error(report.get("error", "Google search failed"))
+        st.caption(report.get("terms_warning", ""))
+
 
 def render_team_intel():
     st.markdown('<div class="main-header">Team Intelligence</div>', unsafe_allow_html=True)
@@ -2944,6 +3005,7 @@ def run_app():
                     "Fixtures",
                     "Backtesting",
                     "Team Intel",
+                    "Google Search",
                     "Arbitrage & Sites",
                     "Bankroll",
                     "Settings",
@@ -2956,6 +3018,7 @@ def run_app():
                     "calendar-event",
                     "clipboard-data",
                     "people",
+                    "google",
                     "globe2",
                     "wallet2",
                     "gear",
@@ -2980,6 +3043,7 @@ def run_app():
                     "Today's Fixtures",
                     "Backtesting",
                     "Team Intel",
+                    "Google Search",
                     "Arbitrage & Sites",
                     "Bankroll & Portfolio",
                     "Settings",
@@ -3017,6 +3081,7 @@ def run_app():
         "Fixtures": "Today's Fixtures",
         "Today's Fixtures": "Today's Fixtures",
         "Team Intel": "Team Intel",
+        "Google Search": "Google Search",
         "Arbitrage & Sites": "Arbitrage & Sites",
         "Backtesting": "Backtesting",
         "Bankroll & Portfolio": "Bankroll & Portfolio",
@@ -3038,6 +3103,8 @@ def run_app():
         render_historical_performance()
     elif target == "Team Intel":
         render_team_intel()
+    elif target == "Google Search":
+        render_google_search()
     elif target == "Arbitrage & Sites":
         st.markdown("### ⚡ Sharp Value, Steam & Portfolio Kelly Scanner")
         if st.button("Run Sharp Scan on Loaded Predictions", type="primary", key="btn_sharp_scan_st"):

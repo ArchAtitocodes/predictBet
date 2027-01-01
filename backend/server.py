@@ -771,6 +771,18 @@ def force_gather(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/google/search")
+def google_search(q: str = "", limit: int = 20):
+    """Public Google HTML search. Google may block/captcha; no bypass is attempted."""
+    if not q or len(q) < 2:
+        raise HTTPException(status_code=422, detail="query must be at least 2 characters")
+    if __package__:
+        from .google_scraper import google_html_search
+    else:
+        from google_scraper import google_html_search
+    return google_html_search(q, limit=limit)
+
+
 @app.get("/api/odds/aggregate")
 def aggregate_odds(home: str, away: str, betika_match_id: Optional[str] = None):
     try:

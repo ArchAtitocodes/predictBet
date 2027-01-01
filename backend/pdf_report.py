@@ -9,6 +9,7 @@ system dependencies).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import Any, Optional
 
 from reportlab.lib import colors
@@ -320,13 +321,63 @@ def build_pdf(result: dict) -> bytes:
     ))
 
     # ---------- Build ----------
-    from io import BytesIO
     buffer = BytesIO()
     doc = BaseDocTemplate(buffer, pagesize=A4,
                           leftMargin=MARGIN, rightMargin=MARGIN,
                           topMargin=16 * mm, bottomMargin=14 * mm,
                           title=f"PredictBet Report — {label}",
                           author="PredictBet AI")
+    frame = Frame(MARGIN, 14 * mm, A4[0] - 2 * MARGIN, A4[1] - 30 * mm, id="main")
+    doc.addPageTemplates([PageTemplate(id="page", frames=[frame], onPage=_header_footer)])
+    doc.build(story)
+    return buffer.getvalue()
+
+
+def build_dashboard_pdf(predictions: list[dict]) -> bytes:
+    """Build a PDF summary for the current dashboard prediction feed."""
+    styles = _styles()
+    story = [
+        Paragraph("PredictBet AI — Dashboard Analysis Report", styles["title"]),
+        Paragraph(
+            f"{len(predictions)} predictions | "
+            f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+            styles["subtitle"],
+        ),
+        HRFlowable(width="100%", thickness=1, color=colors.HexColor("#2D3748"), spaceAfter=6),
+    ]
+    rows = [["Match", "Tier", "Grade", "Home %", "Draw %", "Away %", "EV %", "Stake %"]]
+    for row in predictions[:200]:
+        rows.append([
+            str(row.get("match_label") or f"{row.get('home_team','')} vs {row.get('away_team','')}"),
+            str(row.get("confidence_tier", "NO_BET")),
+            str(row.get("data_grade", "N/A")),
+            _fmt_pct(row.get("home_win_prob")),
+            _fmt_pct(row.get("draw_prob")),
+            _fmt_pct(row.get("away_win_prob")),
+            _fmt_pct(row.get("ev_pct")),
+            f"{_to_float(row.get('stake_suggestion_pct')):.2f}",
+        ])
+    table = Table(rows, colWidths=[55 * mm, 24 * mm, 18 * mm, 20 * mm, 20 * mm, 20 * mm, 20 * mm, 20 * mm])
+    table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, -1), 7),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#E8EBF0")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2D3748")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#1A202C"), colors.HexColor("#12161E")]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#2D3748")),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
+    story.append(table)
+    story.append(Spacer(1, 8))
+    story.append(Paragraph(
+        "Statistical estimates are not guarantees. Never stake money you cannot afford to lose.",
+        styles["small"],
+    ))
+    buffer = BytesIO()
+    doc = BaseDocTemplate(buffer, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN,
+                          topMargin=18 * mm, bottomMargin=14 * mm)
     frame = Frame(MARGIN, 14 * mm, A4[0] - 2 * MARGIN, A4[1] - 30 * mm, id="main")
     doc.addPageTemplates([PageTemplate(id="page", frames=[frame], onPage=_header_footer)])
     doc.build(story)

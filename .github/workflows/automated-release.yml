@@ -1,0 +1,26 @@
+name: Automated tests and release gate
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+
+jobs:
+  automation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+      - name: Require signed release evidence
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.PREDICTBET_RELEASE_SIGNING_KEY }}
+        run: |
+          python -c "import os; assert os.environ.get('RELEASE_SIGNING_KEY'), 'release signing key missing'"

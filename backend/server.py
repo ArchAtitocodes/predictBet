@@ -64,6 +64,7 @@ if __package__:
     from .deployment_health import deployment_health
     from .profitability_gate import evaluate_profitability
     from .production_gate import evaluate_release
+    from .automation import AutomationOrchestrator, validate_execution_policy
 else:
     from config import CORS_ORIGINS, PREDICTBET_API_KEY, resolve_league_slug
     from monitoring import SystemMonitor
@@ -109,6 +110,7 @@ else:
     from deployment_health import deployment_health
     from profitability_gate import evaluate_profitability
     from production_gate import evaluate_release
+    from automation import AutomationOrchestrator, validate_execution_policy
 
 app = FastAPI(title="PredictBet Engine", version="1.0.0")
 
@@ -714,6 +716,35 @@ def release_gate(evidence: Dict[str, Any] = Body(...)):
         required_files_present=os.path.exists(os.path.join(_FRONTEND_DIR, "index.html")),
         responsible_gambling_enforced=bool(payload.get("responsible_gambling_enforced", False)),
     )
+
+
+@app.post("/api/automation/run")
+def automation_run(
+    context: Dict[str, Any] = Body(default={}),
+    execution_policy: Dict[str, Any] = Body(default={}),
+    dry_run: bool = True,
+):
+    """Run deterministic automation stages. Live placement remains blocked."""
+    result = AutomationOrchestrator().run(
+        context=context,
+        execution_policy=execution_policy,
+        dry_run=dry_run,
+    )
+    return {
+        "status": result.status,
+        "run_id": result.run_id,
+        "started_at": result.started_at,
+        "finished_at": result.finished_at,
+        "stages": result.stages,
+        "execution": result.execution,
+        "claim": result.claim,
+    }
+
+
+@app.post("/api/automation/execution-policy")
+def automation_execution_policy(policy: Dict[str, Any] = Body(...)):
+    """Validate signed external approval; does not enable placement."""
+    return validate_execution_policy(policy)
 
 
 @app.post("/api/force-gather")

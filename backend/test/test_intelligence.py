@@ -62,7 +62,7 @@ class TestAggressiveStakeEngine:
         net = odds - 1.0
         expected_kelly = edge / net
         result = AggressiveStakeEngine.suggest(ConfidenceTier.LOCK, edge, odds)
-        assert result["stake_pct"] == pytest.approx(min(expected_kelly, 0.10) * 100, abs=0.01)
+        assert result["stake_pct"] == pytest.approx(min(expected_kelly, 0.02) * 100, abs=0.01)
 
     def test_returns_note(self):
         from intelligence import AggressiveStakeEngine, ConfidenceTier

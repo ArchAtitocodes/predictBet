@@ -35,11 +35,20 @@ import pandas as pd
 from dataclasses import dataclass, field, asdict
 from typing import Optional, Dict, List, Any
 
-from scraper import (
-    TeamForm, MatchModelResult, EloRatingScraper, BetikaClient,
-    _cache, fetch_team_stock_data, build_model,
-)
-from market_pipeline import XGDataClient, TeamNewsClient, OddsMovementTracker
+try:
+    from backend.scraper import (
+        TeamForm, MatchModelResult, EloRatingScraper, BetikaClient,
+        _cache, fetch_team_stock_data, build_model,
+    )
+except Exception:
+    from scraper import (
+        TeamForm, MatchModelResult, EloRatingScraper, BetikaClient,
+        _cache, fetch_team_stock_data, build_model,
+    )
+try:
+    from backend.market_pipeline import XGDataClient, TeamNewsClient, OddsMovementTracker
+except Exception:
+    from market_pipeline import XGDataClient, TeamNewsClient, OddsMovementTracker
 
 _logger = logging.getLogger(__name__)
 
@@ -236,7 +245,7 @@ class MatchFeatureVector:
     feature_version: str = "v1.0"
 
     def to_flat_dict(self) -> dict:
-        result = {
+        result: dict[str, Any] = {
             "match_label": self.match_label,
             "home_team": self.home_team,
             "away_team": self.away_team,
@@ -459,7 +468,7 @@ class FeatureExtractor:
     def extract_h2h_features(self, home_id: str, away_id: str, league: str) -> H2HFeatures:
         from scraper import HeadToHeadFetcher
         h2h = HeadToHeadFetcher().get_h2h(home_id, away_id, league)
-        matches = h2h.get("matches", [])
+        matches = h2h if isinstance(h2h, list) else h2h.get("matches", [])
         n = len(matches)
         if n == 0:
             return H2HFeatures()
@@ -665,7 +674,7 @@ class FeatureSelector:
         df = pd_local.DataFrame(flat)
         numeric_df = df.select_dtypes(include=["number"]).fillna(0.0)
         corr = numeric_df.corr().abs()
-        upper = corr.where(pd_local.triu(np.ones(corr.shape), k=1).astype(bool))
+        upper = corr.where(np.triu(np.ones(corr.shape), k=1).astype(bool))
         drop = [col for col in upper.columns if any(upper[col] > max_corr)]
         return [c for c in numeric_df.columns if c not in drop]
 

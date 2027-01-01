@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -69,7 +70,9 @@ class TestVersionedPredictionLedger:
         conn.close()
         from market_pipeline import VersionedPredictionLedger
         ledger = VersionedPredictionLedger(db_path=db_path)
-        cols = [row[1] for row in conn.execute("PRAGMA table_info(predictions)").fetchall()]
+        check_conn = sqlite3.connect(db_path)
+        cols = [row[1] for row in check_conn.execute("PRAGMA table_info(predictions)").fetchall()]
+        check_conn.close()
         assert "model_version" in cols
 
 

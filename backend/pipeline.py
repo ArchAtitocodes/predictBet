@@ -30,10 +30,25 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-from scraper import FormMomentumCalculator, MultiMarketPredictor
-from intelligence import PredictionLedger, PredictionCard, MLEnhancedEnsemble
+try:
+    from backend.scraper import FormMomentumCalculator, MultiMarketPredictor
+except Exception:
+    from scraper import FormMomentumCalculator, MultiMarketPredictor
+try:
+    from backend.intelligence import PredictionLedger, PredictionCard, MLEnhancedEnsemble
+except Exception:
+    from intelligence import PredictionLedger, PredictionCard, MLEnhancedEnsemble
 from aiBetModel.integration import build_market_assessments, build_stake_recommendations
 from aiBetModel.quality import EvidenceChecklist, grade_data_quality
+try:
+    from backend.config import resolve_league_slug
+except Exception:
+    from config import resolve_league_slug
+
+try:
+    from backend.contracts import canonical_stake
+except Exception:
+    from contracts import canonical_stake
 
 
 def active_pipeline_helpers(xg_home: float = 1.8, xg_away: float = 1.2) -> Dict[str, Any]:
@@ -192,7 +207,9 @@ class FixtureEnricher:
 
             home_info = home_res[0]
             away_info = away_res[0]
-            league_slug = home_info.get("league") or away_info.get("league") or "eng.1"
+            league_slug = resolve_league_slug(home_info.get("league"), away_info.get("league"))
+            if not league_slug:
+                return None
             enrichment.league_slug = league_slug
 
             home_form = espn.fetch_recent_matches(home_info["id"], league_slug)
@@ -267,13 +284,15 @@ class FixtureEnricher:
             try:
                 from market_pipeline import OddsMovementTracker, TeamNewsClient
                 tracker = OddsMovementTracker()
-                fkey = f"{home_name}_{away_name}_{datetime.now(timezone.utc).date()}"
-                enrichment.odds_movement = tracker.movement(fkey)
+                match_date_str = str(datetime.now(timezone.utc).date())
+                enrichment.odds_movement = tracker.movement(home_name, away_name, match_date_str)
                 news_client = TeamNewsClient()
                 news = news_client.get_team_news(home_name)
-                enrichment.injuries_home = news_client.has_recent_injury_signal(news)
+                if news_client.has_recent_injury_signal(news):
+                    enrichment.injuries_home.append("recent_injury_signal")
                 news = news_client.get_team_news(away_name)
-                enrichment.injuries_away = news_client.has_recent_injury_signal(news)
+                if news_client.has_recent_injury_signal(news):
+                    enrichment.injuries_away.append("recent_injury_signal")
                 if enrichment.injuries_home:
                     enrichment.lineups_confirmed_home = False
                 if enrichment.injuries_away:
@@ -300,7 +319,7 @@ class FixtureEnricher:
                         enrichment.referee = ref_info.get("referee_name")
                         enrichment.referee_history = ref_info
                     weather_scraper = WeatherScraper()
-                    weather = weather_scraper.get_match_weather(venue)
+                    weather = weather_scraper.get_match_weather(venue, datetime.now(timezone.utc).isoformat())
                     if weather:
                         enrichment.weather = weather
             except Exception:
@@ -334,20 +353,20 @@ class MarketEvaluator:
             "draw": market_comp["draw"]["edge_pct_points"] if market_comp else 0,
             "away": market_comp["away"]["edge_pct_points"] if market_comp else 0,
         }
-        best_outcome = max(edges, key=edges.get) if market_comp else "none"
+        best_outcome = max(edges, key=lambda k: edges[k]) if market_comp else "none"
         best_edge = edges.get(best_outcome, 0)
 
         confidence_raw = model.confidence_score()
         tier = self._tier_for_edge(best_edge, confidence_raw)
 
         offered = odds_h if best_outcome == "home" else (odds_d if best_outcome == "draw" else odds_a)
+        best_model_prob: Optional[float] = None
         if offered > 1 and best_outcome != "none":
             best_model_prob = model.home_win_prob if best_outcome == "home" else (
                 model.draw_prob if best_outcome == "draw" else model.away_win_prob)
             from aiBetModel.market import expected_value
             ev_pct = expected_value(best_model_prob, offered) * 100
-            from backend.intelligence import AggressiveStakeEngine, ConfidenceTier
-            stake_res = AggressiveStakeEngine.suggest(ConfidenceTier[tier], max(ev_pct / 100, 0), offered)
+            stake_res = canonical_stake(tier, max(best_edge / 100, 0), offered)
             stake_pct = stake_res.get("stake_pct", 0)
         else:
             ev_pct = 0.0
@@ -358,7 +377,8 @@ class MarketEvaluator:
 
         fair_odds = 0.0
         if market_comp and best_outcome != "none":
-            fair_odds = 1.0 / market_comp[best_outcome]["market_implied_pct"]
+            imp_pct = market_comp[best_outcome]["market_implied_pct"]
+            fair_odds = (100.0 / imp_pct) if imp_pct > 0 else 0.0
 
         from aiBetModel.integration import build_market_assessments, build_stake_recommendations
         assessments = []
@@ -385,7 +405,7 @@ class MarketEvaluator:
             "risk_label": risk_label,
             "stake_suggestion_pct": round(stake_pct, 2),
             "market_overround_pct": market_comp.get("bookmaker_overround_pct") if market_comp else None,
-            "model_prob_best": round(best_model_prob * 100, 1) if (offered > 1 and best_outcome != "none") else None,
+            "model_prob_best": round(best_model_prob * 100, 1) if (best_model_prob is not None and offered > 1 and best_outcome != "none") else None,
             "market_implied_best": round(market_comp[best_outcome]["market_implied_pct"] if market_comp and best_outcome != "none" else 0, 1),
             "market_assessments": assessments,
             "stake_recommendations": stake_recs,
@@ -786,7 +806,7 @@ class AutomatedPredictionPipeline:
         )
 
         market_comp = None
-        if oh > 1 and od > 1 and oa > 1:
+        if oh is not None and od is not None and oa is not None and oh > 1 and od > 1 and oa > 1:
             market_comp = compare_to_market(model, oh, od, oa)
 
         evaluation = self.evaluator.evaluate(model, market_comp, enrichment)
@@ -894,8 +914,8 @@ class AutomatedPredictionPipeline:
             competition=card["competition_name"],
             recommended_bet=card["best_outcome"],
             confidence_tier=card["confidence_tier"],
-            model_probability=card["model_prob_best"] / 100 if card["model_prob_best"] else 0,
-            market_implied_probability=card["market_implied_best"] / 100 if card["market_implied_best"] else 0,
+            model_probability=float(card["model_prob_best"]) / 100 if card["model_prob_best"] else 0.0,
+            market_implied_probability=float(card["market_implied_best"]) / 100 if card["market_implied_best"] else 0.0,
             edge_pct=card["edge_pct"],
             stake_suggestion_pct=card["stake_suggestion_pct"],
             signals={
@@ -926,9 +946,9 @@ class AutomatedPredictionPipeline:
                 pass
             ml_enriched = self.ml_ensemble.enrich(ensemble, feature_vector)
             if ml_enriched.get("ml_prediction"):
-                prediction_card.ml_prediction = ml_enriched["ml_prediction"]
+                setattr(prediction_card, "ml_prediction", ml_enriched["ml_prediction"])
             if ml_enriched.get("calibrated_probabilities"):
-                prediction_card.calibrated_probabilities = ml_enriched["calibrated_probabilities"]
+                setattr(prediction_card, "calibrated_probabilities", ml_enriched["calibrated_probabilities"])
         except Exception:
             pass
 

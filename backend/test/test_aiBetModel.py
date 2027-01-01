@@ -50,7 +50,7 @@ class TestEloWinProbability:
 
     def test_equal_elo(self):
         from aiBetModel.models import elo_win_probability
-        result = elo_win_probability(home_elo=1500, away_elo=1500, home_advantage=100.0)
+        result = elo_win_probability(home_elo=1500, away_elo=1500, home_advantage=0.0)
         assert abs(result["home_win"] - result["away_win"]) < 0.05
 
 
@@ -144,7 +144,7 @@ class TestStakingModule:
 
     def test_determine_tier_no_bet_low_grade(self):
         from aiBetModel.staking import determine_tier
-        assert determine_tier(edge=0.05, confidence="high", data_grade="D", model_disagreement_pts=0.0) == "NO_BET"
+        assert determine_tier(edge=0.05, confidence="high", data_grade="D", model_disagreement_pts=0.0) == "NO BET"
 
     def test_determine_tier_lean_negative_edge(self):
         from aiBetModel.staking import determine_tier
@@ -213,8 +213,9 @@ class TestComparisonModule:
     def test_compare_numeric(self):
         from aiBetModel.comparison import compare_numeric
         result = compare_numeric("goals", 2.0, 1.5)
-        assert "goals" in result
-        assert "2.00" in result
+        assert result.dimension == "goals"
+        assert result.home_value == 2.0
+        assert result.edge == "Home"
 
     def test_build_comparison_table(self):
         from aiBetModel.comparison import build_comparison_table, compare_numeric

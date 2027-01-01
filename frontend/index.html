@@ -22,6 +22,9 @@
 </head>
 
 <body>
+    <div style="background:#2a1f00;color:#ffd166;padding:10px;text-align:center;font-weight:600;">
+        Statistical estimates are not guarantees. Never stake money you cannot afford to lose.
+    </div>
     <div class="app">
 
         <div class="topbar">
@@ -49,6 +52,10 @@
 
         <div class="main-tabs-container">
             <div class="main-tab active" id="tabPredFeed">🔥 Predictions Feed</div>
+            <div class="main-tab" id="tabQuantIntel">⚡ Quant Intel</div>
+            <div class="main-tab" id="tabGlobalScan">🌍 Global Scanner</div>
+            <div class="main-tab" id="tabArbLab">⚖️ Arbitrage Lab</div>
+            <div class="main-tab" id="tabBacktest">📈 Backtester</div>
             <div class="main-tab" id="tabMatchAnalyzer">📊 Match Analyzer</div>
         </div>
 
@@ -63,6 +70,155 @@
                     <div class="empty-state">
                         Click "Auto-Scan All Fixtures" to analyze Betika matches and generate predictions.
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Quant Intel View -->
+        <div class="tab-view" id="viewQuantIntel" style="flex-direction: column; align-items: center;">
+            <div class="quant-container">
+                <div class="feed-header" style="margin-bottom:16px;">
+                    <div>
+                        <h1 style="margin:0;">12-Source Aggressive Quant Intel</h1>
+                        <div style="font-size:12px; color:var(--text-dim); margin-top:4px;">ESPN Venue-Split &middot; Understat xG &middot; FDUK Shots &middot; Open-Meteo Weather &middot; RSS Injury NLP &middot; ClubELO &middot; 10k Monte Carlo</div>
+                    </div>
+                </div>
+                <div class="quant-form-card">
+                    <div class="quant-form-grid">
+                        <div>
+                            <label class="q-label" for="qiHome">Home Team</label>
+                            <input id="qiHome" class="q-input" placeholder="e.g. Arsenal" value="Arsenal">
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiAway">Away Team</label>
+                            <input id="qiAway" class="q-input" placeholder="e.g. Chelsea" value="Chelsea">
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiLeague">League</label>
+                            <select id="qiLeague" class="q-input">
+                                <option value="eng.1">Premier League (eng.1)</option>
+                                <option value="eng.2">EFL Championship (eng.2)</option>
+                                <option value="esp.1">La Liga (esp.1)</option>
+                                <option value="ger.1">Bundesliga (ger.1)</option>
+                                <option value="ita.1">Serie A (ita.1)</option>
+                                <option value="fra.1">Ligue 1 (fra.1)</option>
+                                <option value="uefa.champions">Champions League</option>
+                                <option value="ned.1">Eredivisie (ned.1)</option>
+                                <option value="por.1">Primeira Liga (por.1)</option>
+                                <option value="tur.1">Turkish Super Lig (tur.1)</option>
+                                <option value="usa.1">MLS (usa.1)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiOddsH">1X2 Home</label>
+                            <input id="qiOddsH" class="q-input" type="number" step="0.01" placeholder="e.g. 2.10">
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiOddsD">1X2 Draw</label>
+                            <input id="qiOddsD" class="q-input" type="number" step="0.01" placeholder="e.g. 3.40">
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiOddsA">1X2 Away</label>
+                            <input id="qiOddsA" class="q-input" type="number" step="0.01" placeholder="e.g. 3.60">
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiO25">Over 2.5</label>
+                            <input id="qiO25" class="q-input" type="number" step="0.01" placeholder="e.g. 1.90">
+                        </div>
+                        <div>
+                            <label class="q-label" for="qiBttsY">BTTS Yes</label>
+                            <input id="qiBttsY" class="q-input" type="number" step="0.01" placeholder="e.g. 1.85">
+                        </div>
+                    </div>
+                    <div style="margin-top:14px; display:flex; justify-content:flex-end;">
+                        <button class="primary" id="btnRunQuantIntel">⚡ Run Aggressive Quant Analysis</button>
+                    </div>
+                </div>
+                <div id="quantIntelOutput" style="width:100%; margin-top:18px;">
+                    <div class="empty-state">Enter a match above and click "Run Aggressive Quant Analysis" to launch the 12-worker parallel scraper.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Global Scanner View -->
+        <div class="tab-view" id="viewGlobalScan" style="flex-direction: column; align-items: center;">
+            <div class="quant-container">
+                <div class="feed-header" style="margin-bottom:16px;">
+                    <div>
+                        <h1 style="margin:0;">Global Multi-League +EV Scanner</h1>
+                        <div style="font-size:12px; color:var(--text-dim); margin-top:4px;">Parallel batch scraping across 20+ global leagues &amp; Betika with automatic Optimal Parlay construction</div>
+                    </div>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <select id="gsSource" class="q-input" style="width:auto;">
+                            <option value="espn">ESPN Global Leagues</option>
+                            <option value="betika">Betika Upcoming</option>
+                            <option value="both">Both (ESPN + Betika)</option>
+                        </select>
+                        <select id="gsLimit" class="q-input" style="width:auto;">
+                            <option value="6">Top 6 Matches</option>
+                            <option value="10" selected>Top 10 Matches</option>
+                            <option value="16">Top 16 Matches</option>
+                        </select>
+                        <button class="primary" id="btnRunGlobalScan">🌍 Scan Global Markets</button>
+                    </div>
+                </div>
+                <div id="globalScanParlay"></div>
+                <div id="globalScanOutput" class="feed-grid" style="margin-top:16px;">
+                    <div class="empty-state">Click "Scan Global Markets" to scrape upcoming fixtures, compute multi-market EV, and build an optimal uncorrelated parlay.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Arbitrage Lab View -->
+        <div class="tab-view" id="viewArbLab" style="flex-direction: column; align-items: center;">
+            <div class="quant-container">
+                <div class="feed-header" style="margin-bottom:16px;">
+                    <div>
+                        <h1 style="margin:0;">Cross-Bookmaker Arbitrage &amp; Line Shopping</h1>
+                        <div style="font-size:12px; color:var(--text-dim); margin-top:4px;">Compares Betika vs DraftKings/ESPN 1X2 odds to surface guaranteed arbs and lowest-overround synthetic books</div>
+                    </div>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <button class="primary" id="btnRunArbScan">⚖️ Scan Arbitrage</button>
+                        <button class="primary" id="btnRunSharpScan" style="background:linear-gradient(135deg,#00d4ff,#0066ff);">⚡ Sharp Scan</button>
+                    </div>
+                </div>
+                <div id="arbLabOutput" style="width:100%;">
+                    <div class="empty-state">Click "Scan Arbitrage" to compare live 1X2 lines across bookmakers.</div>
+                </div>
+                <div id="sharpScanOutput" style="width:100%; margin-top:16px;"></div>
+            </div>
+        </div>
+
+        <!-- Walk-Forward Backtester View -->
+        <div class="tab-view" id="viewBacktest" style="flex-direction: column; align-items: center;">
+            <div class="quant-container">
+                <div class="feed-header" style="margin-bottom:16px;">
+                    <div>
+                        <h1 style="margin:0;">Leakage-Free Rolling Backtester</h1>
+                        <div style="font-size:12px; color:var(--text-dim); margin-top:4px;">Walk-forward simulation on Football-Data.co.uk historical matches benchmarked against Pinnacle/Bet365 closing odds</div>
+                    </div>
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <select id="btDivision" class="q-input" style="width:auto;">
+                            <option value="E0">Premier League (E0)</option>
+                            <option value="E1">Championship (E1)</option>
+                            <option value="SP1">La Liga (SP1)</option>
+                            <option value="D1">Bundesliga (D1)</option>
+                            <option value="I1">Serie A (I1)</option>
+                            <option value="F1">Ligue 1 (F1)</option>
+                        </select>
+                        <select id="btSeasons" class="q-input" style="width:auto;">
+                            <option value="1">1 Season</option>
+                            <option value="2">2 Seasons</option>
+                            <option value="3">3 Seasons</option>
+                        </select>
+                        <input id="btMinEdge" class="q-input" type="number" step="0.5" value="2.0" style="width:90px;" title="Min Edge %">
+                        <button class="primary" id="btnRunBacktest">📈 Run Backtest</button>
+                        <button class="ghost" id="btnTrainML">🤖 Train ML Ensemble</button>
+                    </div>
+                </div>
+                <div id="mlTrainStatus"></div>
+                <div id="backtestOutput" style="width:100%;">
+                    <div class="empty-state">Select a division and click "Run Backtest" to evaluate historical ROI, Brier score, and equity curve.</div>
                 </div>
             </div>
         </div>

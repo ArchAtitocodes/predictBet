@@ -348,7 +348,10 @@ class DataSourceManager:
         for provider in self.providers:
             retried_fetch = retry(provider.retry_config)(provider.fetch)
             try:
-                result = provider.circuit_breaker.call(retried_fetch, **query)
+                if provider.circuit_breaker is not None:
+                    result = provider.circuit_breaker.call(retried_fetch, **query)
+                else:
+                    result = retried_fetch(**query)
             except CircuitBreakerOpenError as exc:
                 errors.append(f"{provider.name}: {exc}")
                 continue

@@ -38,7 +38,10 @@ import webbrowser
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 from typing import Optional, Tuple
-from backend.pipeline import AutomatedPredictionPipeline, FixtureEnrichment
+try:
+    from backend.pipeline import AutomatedPredictionPipeline, FixtureEnrichment
+except ImportError:
+    from pipeline import AutomatedPredictionPipeline, FixtureEnrichment
 
 def _math_exponential_decay(rate: float, time_step: float) -> float:
     return math.exp(-rate * time_step)
@@ -69,11 +72,12 @@ except ImportError:
     minimize = None
 
 try:
-    import statsmodels.api as sm
+    from statsmodels.genmod import families as sm_families
     import statsmodels.formula.api as smf
-except ImportError:
-    sm = None
+except Exception:
+    sm_families = None
     smf = None
+sm = sm_families
 
 try:
     from sklearn.linear_model import PoissonRegressor
@@ -87,24 +91,44 @@ try:
 except ImportError:
     plt = None
 
-from scraper import (
-    BetikaClient,
-    ESPNScraperClient,
-    FootballDataClient,
-    WikipediaTeamScraper,
-    HeadToHeadFetcher,
-    FormMomentumCalculator,
-    BettingSiteRegistry,
-    betting_site_registry,
-    TeamForm,
-    MatchModelResult,
-    build_model,
-    compare_to_market,
-    poisson_pmf,
-    weighted_shrunk_rate,
-    _cache,
-    fetch_team_stock_data,
-)
+try:
+    from backend.scraper import (
+        BetikaClient,
+        ESPNScraperClient,
+        FootballDataClient,
+        WikipediaTeamScraper,
+        HeadToHeadFetcher,
+        FormMomentumCalculator,
+        BettingSiteRegistry,
+        betting_site_registry,
+        TeamForm,
+        MatchModelResult,
+        build_model,
+        compare_to_market,
+        poisson_pmf,
+        weighted_shrunk_rate,
+        _cache,
+        fetch_team_stock_data,
+    )
+except ImportError:
+    from scraper import (
+        BetikaClient,
+        ESPNScraperClient,
+        FootballDataClient,
+        WikipediaTeamScraper,
+        HeadToHeadFetcher,
+        FormMomentumCalculator,
+        BettingSiteRegistry,
+        betting_site_registry,
+        TeamForm,
+        MatchModelResult,
+        build_model,
+        compare_to_market,
+        poisson_pmf,
+        weighted_shrunk_rate,
+        _cache,
+        fetch_team_stock_data,
+    )
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.path.dirname(_SCRIPT_DIR)
@@ -160,6 +184,8 @@ def fit_poisson_glm_ratings(home: TeamForm, away: TeamForm,
     """Use scipy.optimize to perform Maximum Likelihood Estimation of Poisson GLM ratings."""
     if np is None or poisson is None or minimize is None:
         return None
+    if sys.modules.get("scipy", object()) is None or sys.modules.get("scipy.optimize", object()) is None:
+        return None
     try:
         # Define negative log-likelihood function
         def loss_func(params):
@@ -199,76 +225,91 @@ def fit_poisson_glm_ratings(home: TeamForm, away: TeamForm,
 
 def fit_statsmodels_glm_ratings(home: TeamForm, away: TeamForm,
                                 league_home: float, league_away: float) -> Optional[tuple[float, float]]:
-    """Use statsmodels GLM to fit Poisson attack/defense ratings."""
-    if sm is None or pd is None:
+    """Use statsmodels Poisson GLM (log link with league-average offset) to fit attack/defense ratings."""
+    if sm_families is None or smf is None or pd is None or np is None:
+        return None
+    if sys.modules.get("statsmodels", object()) is None or sys.modules.get("statsmodels.api", object()) is None:
+        return None
+    if not home.goals_scored or not away.goals_scored:
         return None
     try:
         rows = []
         for gs in home.goals_scored:
-            rows.append({"team": "home", "side": "attack", "goals": gs, "league_avg": league_home})
+            rows.append({"team": "home", "side": "attack", "goals": gs, "league_avg": max(league_home, 0.1)})
         for gc in home.goals_conceded:
-            rows.append({"team": "home", "side": "defense", "goals": gc, "league_avg": league_away})
+            rows.append({"team": "home", "side": "defense", "goals": gc, "league_avg": max(league_away, 0.1)})
         for gs in away.goals_scored:
-            rows.append({"team": "away", "side": "attack", "goals": gs, "league_avg": league_away})
+            rows.append({"team": "away", "side": "attack", "goals": gs, "league_avg": max(league_away, 0.1)})
         for gc in away.goals_conceded:
-            rows.append({"team": "away", "side": "defense", "goals": gc, "league_avg": league_home})
+            rows.append({"team": "away", "side": "defense", "goals": gc, "league_avg": max(league_home, 0.1)})
 
         df = pd.DataFrame(rows)
-        df["is_home_attack"] = ((df["team"] == "home") & (df["side"] == "attack")).astype(int)
-        df["is_home_defense"] = ((df["team"] == "home") & (df["side"] == "defense")).astype(int)
-        df["is_away_attack"] = ((df["team"] == "away") & (df["side"] == "attack")).astype(int)
-        df["is_away_defense"] = ((df["team"] == "away") & (df["side"] == "defense")).astype(int)
-        df["exposure"] = df["goals"] / df["league_avg"]
+        df["is_home_attack"] = ((df["team"] == "home") & (df["side"] == "attack")).astype(float)
+        df["is_home_defense"] = ((df["team"] == "home") & (df["side"] == "defense")).astype(float)
+        df["is_away_attack"] = ((df["team"] == "away") & (df["side"] == "attack")).astype(float)
+        df["is_away_defense"] = ((df["team"] == "away") & (df["side"] == "defense")).astype(float)
+        offset = np.log(df["league_avg"].to_numpy(dtype=float))
 
-        formula = "goals ~ is_home_attack + is_home_defense + is_away_attack + is_away_defense + exposure - 1"
-        model = smf.glm(formula=formula, data=df, family=sm.families.Poisson()).fit()
+        formula = "goals ~ is_home_attack + is_home_defense + is_away_attack + is_away_defense - 1"
+        model = smf.glm(formula=formula, data=df, family=sm_families.Poisson(), offset=offset).fit()
 
-        h_att = max(0.1, float(model.params.get("is_home_attack", 1.0)))
-        h_def = max(0.1, float(model.params.get("is_home_defense", 1.0)))
-        a_att = max(0.1, float(model.params.get("is_away_attack", 1.0)))
-        a_def = max(0.1, float(model.params.get("is_away_defense", 1.0)))
+        h_att = min(4.0, max(0.2, math.exp(float(model.params.get("is_home_attack", 0.0)))))
+        h_def = min(4.0, max(0.2, math.exp(float(model.params.get("is_home_defense", 0.0)))))
+        a_att = min(4.0, max(0.2, math.exp(float(model.params.get("is_away_attack", 0.0)))))
+        a_def = min(4.0, max(0.2, math.exp(float(model.params.get("is_away_defense", 0.0)))))
 
         expected_home = league_home * h_att * a_def
         expected_away = league_away * a_att * h_def
-        return expected_home, expected_away
+        return float(expected_home), float(expected_away)
     except Exception:
         return None
 
 
 def fit_sklearn_poisson_ratings(home: TeamForm, away: TeamForm,
                                 league_home: float, league_away: float) -> Optional[tuple[float, float]]:
-    """Use sklearn PoissonRegressor to fit attack/defense ratings."""
+    """Use regularized sklearn PoissonRegressor to fit log-linear attack/defense ratings."""
     if PoissonRegressor is None or np is None:
         return None
+    if sys.modules.get("sklearn", object()) is None or sys.modules.get("sklearn.linear_model", object()) is None:
+        return None
+    if not home.goals_scored or not away.goals_scored:
+        return None
     try:
-        X, y = [], []
+        X, y, weights = [], [], []
+        lh = max(league_home, 0.1)
+        la = max(league_away, 0.1)
         for gs in home.goals_scored:
-            X.append([league_home, 1, 0, 0, 0])
-            y.append(gs)
+            X.append([1.0, 0.0, 0.0, 0.0])
+            y.append(gs / lh)
+            weights.append(lh)
         for gc in home.goals_conceded:
-            X.append([league_away, 0, 1, 0, 0])
-            y.append(gc)
+            X.append([0.0, 1.0, 0.0, 0.0])
+            y.append(gc / la)
+            weights.append(la)
         for gs in away.goals_scored:
-            X.append([league_away, 0, 0, 1, 0])
-            y.append(gs)
+            X.append([0.0, 0.0, 1.0, 0.0])
+            y.append(gs / la)
+            weights.append(la)
         for gc in away.goals_conceded:
-            X.append([league_home, 0, 0, 0, 1])
-            y.append(gc)
+            X.append([0.0, 0.0, 0.0, 1.0])
+            y.append(gc / lh)
+            weights.append(lh)
 
         X_arr = np.array(X, dtype=float)
         y_arr = np.array(y, dtype=float)
+        w_arr = np.array(weights, dtype=float)
 
-        reg = PoissonRegressor(alpha=0.5, max_iter=1000)
-        reg.fit(X_arr, y_arr)
+        reg = PoissonRegressor(alpha=0.5, fit_intercept=False, max_iter=1000)
+        reg.fit(X_arr, y_arr, sample_weight=w_arr)
 
-        h_att = max(0.1, float(reg.coef_[1]))
-        h_def = max(0.1, float(reg.coef_[2]))
-        a_att = max(0.1, float(reg.coef_[3]))
-        a_def = max(0.1, float(reg.coef_[4]))
+        h_att = min(4.0, max(0.2, math.exp(float(reg.coef_[0]))))
+        h_def = min(4.0, max(0.2, math.exp(float(reg.coef_[1]))))
+        a_att = min(4.0, max(0.2, math.exp(float(reg.coef_[2]))))
+        a_def = min(4.0, max(0.2, math.exp(float(reg.coef_[3]))))
 
         expected_home = league_home * h_att * a_def
         expected_away = league_away * a_att * h_def
-        return expected_home, expected_away
+        return float(expected_home), float(expected_away)
     except Exception:
         return None
 
@@ -305,14 +346,109 @@ def validate_form_with_pandas(home: TeamForm, away: TeamForm) -> dict:
         return {"pandas_available": True, "error": "Validation failed"}
 
 
-def _blend_estimator_goals(estimates: list[tuple[float, float]]) -> Optional[tuple[float, float]]:
+def _blend_estimator_goals(estimates: list[Optional[tuple[float, float]]]) -> Optional[tuple[float, float]]:
     """Blend multiple (expected_home, expected_away) estimates by simple average."""
-    valid = [(h, a) for h, a in estimates if h is not None and a is not None and h >= 0 and a >= 0]
+    valid = [
+        (float(est[0]), float(est[1]))
+        for est in estimates
+        if est is not None and len(est) >= 2 and est[0] is not None and est[1] is not None and est[0] >= 0 and est[1] >= 0
+    ]
     if not valid:
         return None
     avg_home = sum(h for h, _ in valid) / len(valid)
     avg_away = sum(a for _, a in valid) / len(valid)
     return avg_home, avg_away
+
+
+def kelly_simultaneous_scale(stakes: list[float], max_total_exposure: float = 0.25) -> list[float]:
+    """Scale down simultaneous stakes proportionally if total exposure exceeds max_total_exposure."""
+    clean = [max(0.0, float(s)) for s in stakes]
+    total = sum(clean)
+    if total <= max_total_exposure or total <= 0:
+        return clean
+    factor = max_total_exposure / total
+    return [round(s * factor, 6) for s in clean]
+
+
+def simulate_bankroll_paths(
+    bets: list[dict],
+    starting_bankroll: float = 1000.0,
+    n_sims: int = 5000,
+    seed: Optional[int] = 42,
+) -> dict:
+    """Monte Carlo bankroll simulator across a sequence of +EV bets.
+
+    Each bet dict requires:
+      - prob: float in (0, 1)
+      - odds: decimal odds > 1.0
+      - stake_fraction: fraction of current bankroll in [0, 1]
+    """
+    valid_bets = [
+        {
+            "prob": min(max(float(b["prob"]), 0.0), 1.0),
+            "odds": float(b["odds"]),
+            "stake_fraction": min(max(float(b["stake_fraction"]), 0.0), 1.0),
+        }
+        for b in bets
+        if b.get("odds", 0) > 1.0 and b.get("stake_fraction", 0) > 0 and 0 < b.get("prob", 0) < 1
+    ]
+    if not valid_bets or starting_bankroll <= 0 or np is None:
+        return {
+            "n_bets": len(valid_bets),
+            "n_sims": 0,
+            "starting_bankroll": starting_bankroll,
+            "mean_ending_bankroll": starting_bankroll,
+            "median_ending_bankroll": starting_bankroll,
+            "p5_ending_bankroll": starting_bankroll,
+            "p95_ending_bankroll": starting_bankroll,
+            "prob_profit_pct": 0.0,
+            "prob_drawdown_20pct": 0.0,
+            "expected_roi_pct": 0.0,
+            "sharpe_ratio": 0.0,
+            "percentile_bands": {},
+        }
+
+    rng = np.random.default_rng(seed)
+    n_bets = len(valid_bets)
+    paths = np.empty((n_sims, n_bets + 1), dtype=float)
+    paths[:, 0] = starting_bankroll
+
+    for i, bet in enumerate(valid_bets):
+        wins = rng.random(n_sims) < bet["prob"]
+        f = bet["stake_fraction"]
+        o = bet["odds"]
+        mult = np.where(wins, 1.0 + f * (o - 1.0), 1.0 - f)
+        paths[:, i + 1] = paths[:, i] * mult
+
+    ending = paths[:, -1]
+    peaks = np.maximum.accumulate(paths, axis=1)
+    drawdowns = (peaks - paths) / np.where(peaks > 0, peaks, 1.0)
+    max_dd = drawdowns.max(axis=1)
+
+    total_returns = (ending - starting_bankroll) / starting_bankroll
+    std_ret = float(np.std(total_returns))
+    sharpe = float(np.mean(total_returns) / std_ret) if std_ret > 1e-9 else 0.0
+
+    return {
+        "n_bets": n_bets,
+        "n_sims": n_sims,
+        "starting_bankroll": round(starting_bankroll, 2),
+        "mean_ending_bankroll": round(float(np.mean(ending)), 2),
+        "median_ending_bankroll": round(float(np.median(ending)), 2),
+        "p5_ending_bankroll": round(float(np.percentile(ending, 5)), 2),
+        "p95_ending_bankroll": round(float(np.percentile(ending, 95)), 2),
+        "prob_profit_pct": round(float(np.mean(ending > starting_bankroll) * 100), 1),
+        "prob_drawdown_20pct": round(float(np.mean(max_dd >= 0.20) * 100), 1),
+        "expected_roi_pct": round(float(np.mean(total_returns) * 100), 2),
+        "sharpe_ratio": round(sharpe, 2),
+        "percentile_bands": {
+            "p5": np.percentile(paths, 5, axis=0).round(2).tolist(),
+            "p25": np.percentile(paths, 25, axis=0).round(2).tolist(),
+            "p50": np.percentile(paths, 50, axis=0).round(2).tolist(),
+            "p75": np.percentile(paths, 75, axis=0).round(2).tolist(),
+            "p95": np.percentile(paths, 95, axis=0).round(2).tolist(),
+        },
+    }
 
 
 def generate_scoreline_heatmap(expected_home: float, expected_away: float,
@@ -449,21 +585,38 @@ def print_report(model: MatchModelResult,
           "and market-implied values.")
 
 
-def update_model_probabilities(model: MatchModelResult, exp_home: float, exp_away: float):
-    """Recompute win/draw/loss and goals market probabilities for a given pair of expected goals."""
+def update_model_probabilities(model: MatchModelResult, exp_home: float, exp_away: float,
+                               dixon_coles_rho: float = -0.15):
+    """Recompute win/draw/loss and goals market probabilities using Dixon-Coles Poisson."""
     max_goals = 8
     if poisson is not None:
-        home_probs = [poisson.pmf(g, exp_home) for g in range(max_goals + 1)]
-        away_probs = [poisson.pmf(g, exp_away) for g in range(max_goals + 1)]
+        home_probs = [float(poisson.pmf(g, exp_home)) for g in range(max_goals + 1)]
+        away_probs = [float(poisson.pmf(g, exp_away)) for g in range(max_goals + 1)]
     else:
-        # Fallback to scraper's poisson_pmf
         home_probs = [poisson_pmf(g, exp_home) for g in range(max_goals + 1)]
         away_probs = [poisson_pmf(g, exp_away) for g in range(max_goals + 1)]
-        
+
+    try:
+        from backend.scraper import dixon_coles_tau
+    except ImportError:
+        from scraper import dixon_coles_tau
+
+    grid = []
+    total_mass = 0.0
+    for hg in range(max_goals + 1):
+        row = []
+        for ag in range(max_goals + 1):
+            tau = dixon_coles_tau(hg, ag, exp_home, exp_away, dixon_coles_rho)
+            p = home_probs[hg] * away_probs[ag] * tau
+            row.append(p)
+            total_mass += p
+        grid.append(row)
+
     home_win = draw = away_win = over_2_5 = btts_yes = 0.0
+    norm = total_mass if total_mass > 0 else 1.0
     for hg in range(max_goals + 1):
         for ag in range(max_goals + 1):
-            p = home_probs[hg] * away_probs[ag]
+            p = grid[hg][ag] / norm
             if hg > ag:
                 home_win += p
             elif hg == ag:
@@ -474,11 +627,7 @@ def update_model_probabilities(model: MatchModelResult, exp_home: float, exp_awa
                 over_2_5 += p
             if hg >= 1 and ag >= 1:
                 btts_yes += p
-                
-    total = home_win + draw + away_win
-    if total > 0:
-        home_win, draw, away_win = home_win / total, draw / total, away_win / total
-        
+
     model.expected_home_goals = float(exp_home)
     model.expected_away_goals = float(exp_away)
     model.home_win_prob = float(home_win)
@@ -514,12 +663,13 @@ class AnalyticsHTTPHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _json_default(obj):
-        if isinstance(obj, (np.integer,)):
-            return int(obj)
-        if isinstance(obj, (np.floating,)):
-            return float(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
+        if np is not None:
+            if isinstance(obj, (np.integer,)):
+                return int(obj)
+            if isinstance(obj, (np.floating,)):
+                return float(obj)
+            if isinstance(obj, np.ndarray):
+                return obj.tolist()
         if hasattr(obj, 'item'):
             return obj.item()
         return str(obj)
@@ -1187,7 +1337,7 @@ class AnalyticsHTTPHandler(http.server.BaseHTTPRequestHandler):
                             "recommended_bet": recommended,
                             "confidence_tier": tier,
                             "model_probability": model_prob,
-                            "market_implied_probability": market_comp[best_outcome]["market_implied_pct"] / 100,
+                            "market_implied_probability": (market_comp[best_outcome]["market_implied_pct"] / 100) if market_comp else 0.0,
                             "edge_pct": best_edge,
                             "stake_suggestion_pct": stake["stake_pct"],
                             "scouting_narrative": narrative,
@@ -1312,7 +1462,6 @@ class AnalyticsHTTPHandler(http.server.BaseHTTPRequestHandler):
 
         if self.path.startswith("/api/pipeline/status"):
             try:
-                from pipeline import get_pipeline
                 p = get_pipeline()
                 self._send_json({
                     "status": "success",
@@ -1328,7 +1477,6 @@ class AnalyticsHTTPHandler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/pipeline/run"):
             try:
                 limit = self._validate_int(query.get("limit", ["100"])[0], 100, 1, 500)
-                from pipeline import get_pipeline
                 p = get_pipeline()
                 results = p.run_full_pipeline(fixture_limit=limit)
                 payload = {

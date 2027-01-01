@@ -13,10 +13,8 @@ import pytest
 
 class TestCalibrationStore:
     def test_add_and_get_samples(self, tmp_db_path):
-        from calibration import CalibrationStore
+        from calibration import CalibrationStore, CalibrationSample
         store = CalibrationStore(db_path=tmp_db_path)
-        store.add_sample(store.__class__.__module__)
-        from calibration import CalibrationSample
         sample = CalibrationSample(model_prob=0.70, actual=1, outcome="H", model_name="ensemble")
         store.add_sample(sample)
         samples = store.get_samples(outcome="H")
@@ -54,13 +52,11 @@ class TestCalibrationManager:
         assert mgr is not None
 
     def test_fit_and_apply_isotonic(self, tmp_db_path):
-        from calibration import CalibrationManager
+        from calibration import CalibrationManager, CalibrationSample
         mgr = CalibrationManager(db_path=tmp_db_path)
         for i in range(30):
             prob = 0.5 + (i % 5) * 0.1
             actual = 1 if i % 2 == 0 else 0
-            mgr.store.add_sample(mgr.store.__class__.__module__)
-            from calibration import CalibrationSample
             mgr.store.add_sample(CalibrationSample(model_prob=prob, actual=actual, outcome="H"))
         result = mgr.fit("ensemble", "H", method="isotonic")
         assert "method" in result or "status" in result

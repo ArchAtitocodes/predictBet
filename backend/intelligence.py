@@ -61,7 +61,10 @@ except ImportError:
     minimize = None
     _sp_poisson = None
 
-from scraper import TeamForm, MatchModelResult, poisson_pmf, EloRatingScraper, build_model
+try:
+    from backend.scraper import TeamForm, MatchModelResult, poisson_pmf, EloRatingScraper, build_model
+except Exception:
+    from scraper import TeamForm, MatchModelResult, poisson_pmf, EloRatingScraper, build_model
 
 def active_intelligence_helpers(mu_home: float = 1.5, mu_away: float = 1.0) -> str:
     """Helper method actively utilizing json, os, and poisson_pmf."""
@@ -172,7 +175,8 @@ def _elo_prior_estimate(home: TeamForm, away: TeamForm,
 def build_ensemble(home: TeamForm, away: TeamForm,
                      shrinkage_exp_home: float, shrinkage_exp_away: float,
                      league_home: float, league_away: float,
-                     shrinkage_model: Optional[MatchModelResult] = None) -> EnsembleResult:
+                     shrinkage_model: Optional[MatchModelResult] = None,
+                     consensus_odds: Optional[dict[str, float]] = None) -> EnsembleResult:
     """Combine the existing shrinkage/Dixon-Coles estimate (passed in from
     build_model's output) with independent estimators, weighted by confidence.
     
@@ -194,6 +198,26 @@ def build_ensemble(home: TeamForm, away: TeamForm,
     if elo_est:
         components.append(elo_est)
 
+    if consensus_odds and isinstance(consensus_odds, dict):
+        try:
+            ph = float(consensus_odds.get("home", 0.0) or 0.0)
+            pa = float(consensus_odds.get("away", 0.0) or 0.0)
+            if 0.0 < ph < 1.0 and 0.0 < pa < 1.0:
+                total_goals = max(0.5, float(league_home) + float(league_away))
+                share = ph / (ph + pa)
+                mkt_home = max(0.15, total_goals * share)
+                mkt_away = max(0.15, total_goals * (1.0 - share))
+                components.append(
+                    EstimatorOutput(
+                        "JSON Site Consensus Market Prior",
+                        mkt_home,
+                        mkt_away,
+                        confidence=0.35,
+                    )
+                )
+        except (TypeError, ValueError):
+            pass
+
     total_weight = sum(c.confidence for c in components) or 1.0
     blended_home = sum(c.expected_home_goals * c.confidence for c in components) / total_weight
     blended_away = sum(c.expected_away_goals * c.confidence for c in components) / total_weight
@@ -213,7 +237,7 @@ def build_ensemble(home: TeamForm, away: TeamForm,
         expected_away_goals=blended_away,
         component_estimates=components,
         agreement_score=round(agreement, 2),
-        uncertainty_widened=bool(agreement < 0.6),
+        uncertainty_widened=agreement < 0.6,
     )
 
 
@@ -261,7 +285,7 @@ class PredictionLedger:
                      model.draw_prob, model.away_win_prob, agreement_score),
                 )
                 conn.commit()
-                return cur.lastrowid
+                return cur.lastrowid or 0
 
     def record_result(self, prediction_id: int, actual_result: str):
         """actual_result must be one of 'H' (home win), 'D' (draw), 'A' (away win)."""
@@ -334,6 +358,34 @@ class PredictionLedger:
                      "at ~60% should win about 60% of the time — check the rows above."),
         }
 
+    def list_predictions(self, limit: int = 100, pending_only: bool = False) -> list[dict]:
+        """Return recent predictions from the SQLite ledger."""
+        sql = (
+            "SELECT id, created_at, home_team, away_team, home_win_prob, draw_prob, "
+            "away_win_prob, agreement_score, actual_result, scored_at FROM predictions "
+        )
+        if pending_only:
+            sql += "WHERE actual_result IS NULL "
+        sql += "ORDER BY id DESC LIMIT ?"
+        with self._lock:
+            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                rows = conn.execute(sql, (limit,)).fetchall()
+        return [
+            {
+                "id": r[0],
+                "created_at": r[1],
+                "home_team": r[2],
+                "away_team": r[3],
+                "home_win_prob": r[4],
+                "draw_prob": r[5],
+                "away_win_prob": r[6],
+                "agreement_score": r[7],
+                "actual_result": r[8],
+                "scored_at": r[9],
+            }
+            for r in rows
+        ]
+
     def export_json(self) -> str:
         """Serialize ledger contents to JSON for backup/migration."""
         with self._lock:
@@ -384,7 +436,7 @@ class PredictionLedger:
             "scored_predictions": scored,
             "pending_scoring": total - scored,
             "db_path": self.db_path,
-            "backup_path": field(default_factory=self.backup_path)(),
+            "backup_path": self.backup_path(),
         }
 
 
@@ -392,19 +444,41 @@ class PredictionLedger:
 # 3. Narrative layer
 # ---------------------------------------------------------------------------
 
-def generate_scouting_narrative(model: MatchModelResult,
+def generate_scouting_narrative(model: Any,
                                  ensemble: Optional[EnsembleResult] = None,
-                                 market_comparison: Optional[dict] = None) -> str:
+                                 market_comparison: Optional[dict] = None,
+                                 signals: Optional[dict] = None) -> str:
     """Plain-English written summary. Narrates the numbers; does not tell
     anyone what to do with them."""
+    if isinstance(model, dict):
+        home_team = model.get("home_team", "Home")
+        away_team = model.get("away_team", "Away")
+        exp_h = float(model.get("expected_home_goals", 0.0) or 0.0)
+        exp_a = float(model.get("expected_away_goals", 0.0) or 0.0)
+        hp = float(model.get("home_win_prob", 0.0) or 0.0)
+        dp = float(model.get("draw_prob", 0.0) or 0.0)
+        ap = float(model.get("away_win_prob", 0.0) or 0.0)
+        sh = int(model.get("sample_size_home", 0) or 0)
+        sa = int(model.get("sample_size_away", 0) or 0)
+        quality_note = f"Sample sizes: {sh} home / {sa} away matches."
+    else:
+        home_team = model.home_team
+        away_team = model.away_team
+        exp_h = model.expected_home_goals
+        exp_a = model.expected_away_goals
+        hp = model.home_win_prob
+        dp = model.draw_prob
+        ap = model.away_win_prob
+        quality_note = model.data_quality_note()
+
     parts = []
     parts.append(
-        f"{model.home_team} vs {model.away_team}: the model projects "
-        f"{model.expected_home_goals:.1f}-{model.expected_away_goals:.1f} on expected goals, "
+        f"{home_team} vs {away_team}: the model projects "
+        f"{exp_h:.1f}-{exp_a:.1f} on expected goals, "
         f"putting home win / draw / away win at "
-        f"{model.home_win_prob*100:.0f}% / {model.draw_prob*100:.0f}% / {model.away_win_prob*100:.0f}%."
+        f"{hp*100:.0f}% / {dp*100:.0f}% / {ap*100:.0f}%."
     )
-    parts.append(model.data_quality_note())
+    parts.append(quality_note)
 
     if ensemble:
         if ensemble.agreement_score > 0.75:
@@ -504,13 +578,12 @@ class ConfidenceTier(enum.Enum):
 
 
 class AggressiveStakeEngine:
-    """Parallel to suggest_stake. Uses full Kelly capped at higher limits
-    for high confidence predictions."""
+    """Kelly stake sizing with hard responsible limits."""
 
     TIER_CAPS = {
-        ConfidenceTier.LOCK: 0.10,
-        ConfidenceTier.STRONG: 0.05,
-        ConfidenceTier.VALUE: 0.03,
+        ConfidenceTier.LOCK: 0.02,
+        ConfidenceTier.STRONG: 0.02,
+        ConfidenceTier.VALUE: 0.02,
         ConfidenceTier.LEAN: 0.01,
         ConfidenceTier.NO_BET: 0.0,
     }
@@ -531,7 +604,7 @@ class AggressiveStakeEngine:
             "stake_pct": round(stake * 100, 2),
             "kelly_raw": round(kelly * 100, 2),
             "tier_cap_pct": round(cap * 100, 2),
-            "note": "Aggressive staking logic applies. Higher volatility expected."
+            "note": "Responsible staking limit applied. Never stake money you cannot afford to lose."
         }
 
 

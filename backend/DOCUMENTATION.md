@@ -5,7 +5,7 @@
 PredictBet is a Python-based betting analytics platform with a modular architecture:
 
 1. **Data Layer** (`scraper.py`) — multi-source scraping, validation, Head-to-Head fetcher, and empirical form momentum.
-2. **Intelligence Layer** (`intelligence.py`) — Ensemble builder (Shrinkage + GLM + ELO), Confidence engine, Aggressive staking recommendations, and automated Prediction Pipelines.
+2. **Intelligence Layer** (`intelligence.py`) — Ensemble builder (Shrinkage + GLM + ELO), Confidence engine, responsible staking recommendations, and automated Prediction Pipelines.
 3. **Market Layer** (`market_pipeline.py`, `backtest.py`) — Odds movement tracking, results syncing, model version comparison, and historical ROI backtesting.
 4. **Presentation Layer** (`streamlit_app.py`, `dashboard.html`) — Streamlit UI, API endpoints, CLI, and interactive web UI with real-time predictions.
 
@@ -229,7 +229,7 @@ kelly = edge_prob / (odds - 1)
 stake = min(kelly, TIER_CAP)
 ```
 
-Tier caps: LOCK=10%, STRONG=5%, VALUE=3%, LEAN=1%, NO_BET=0%.
+Tier caps: LOCK=2%, STRONG=2%, VALUE=2%, LEAN=1%, NO_BET=0%.
 
 The companion module `aiBetModel/staking.py` provides `recommend_stake()` with the same tier/cap logic plus a `KELLY_MULTIPLIER` per tier (LOCK=1.0, STRONG=0.5, VALUE=0.25). Both engines are kept in sync; the streamlit app and pipeline both call `AggressiveStakeEngine.suggest()` with the same `best_edge / 100` quantity.
 
@@ -238,7 +238,7 @@ The companion module `aiBetModel/staking.py` provides `recommend_stake()` with t
 ## HTTP API Reference
 
 ### `GET /api/predictions`
-Returns an aggressive auto-scanned prediction feed highlighting top betting signals (`LOCK`, `STRONG`, `VALUE`).
+Returns an auto-scanned prediction feed highlighting top betting signals (`LOCK`, `STRONG`, `VALUE`).
 
 ### `GET /api/h2h`
 Returns Head-to-Head historical data. Requires `home_id` and `away_id`.
@@ -312,16 +312,16 @@ Where `n = min(home_sample_size, away_sample_size)`. Capped at 75 — never reac
 
 ---
 
-## Confidence Tier & Aggressive Staking (`intelligence.py`)
+## Confidence Tier & Responsible Staking (`intelligence.py`)
 
 The system maps Confidence Scores + Market Edges into actionable tiers:
-1. **`LOCK`**: Highly confident model, massive edge, zero data flags. Recommended stake up to 10% (Full-Kelly).
-2. **`STRONG`**: Solid model agreement, clear edge. Recommended stake up to 5%.
+1. **`LOCK`**: Highly confident model, massive edge, zero data flags. Recommended stake up to 2%.
+2. **`STRONG`**: Solid model agreement, clear edge. Recommended stake up to 2%.
 3. **`VALUE`**: Lower confidence or marginal edge, but statistically positive expectation. Recommended stake up to 2%.
 4. **`LEAN`**: No edge or model disagreement. Recommended stake: 0%.
 5. **`NO_BET`**: Missing data or negative expectation.
 
-`AggressiveStakeEngine` computes these stakes dynamically to maximize ROI.
+`AggressiveStakeEngine` computes Kelly stakes dynamically, but hard-caps `LOCK`/`STRONG`/`VALUE` at 2% and `LEAN` at 1%.
 
 ---
 

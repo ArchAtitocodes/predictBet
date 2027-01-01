@@ -23,7 +23,7 @@ def render_report(
     data_grade: str,
     reasons_for: list,
     reasons_against: list,
-    track_record_note: str = None,
+    track_record_note: str | None = None,
 ) -> str:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = []

@@ -1539,3 +1539,166 @@ select:focus-visible {
         grid-template-columns: repeat(2, 1fr);
     }
 }
+
+/* ---------- Quant Terminal Views ---------- */
+.quant-container {
+    width: 100%;
+    max-width: 1220px;
+    padding: 24px 20px 60px 20px;
+    box-sizing: border-box;
+}
+
+.quant-form-card,
+.quant-section-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 16px;
+}
+
+.quant-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+}
+
+.q-label {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim);
+    margin-bottom: 5px;
+}
+
+.q-input {
+    width: 100%;
+    box-sizing: border-box;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    outline: none;
+}
+
+.q-input:focus {
+    border-color: var(--cyan);
+}
+
+.telemetry-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
+.telemetry-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+}
+
+.telemetry-chip.ok {
+    border-color: var(--cyan);
+    color: var(--cyan);
+}
+
+.telemetry-chip.fail {
+    border-color: var(--border);
+    color: var(--text-dim);
+}
+
+.quant-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.quant-kpi {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+
+.quant-kpi-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+}
+
+.quant-kpi-val {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 600;
+    margin-top: 4px;
+}
+
+.quant-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.quant-table th,
+.quant-table td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+}
+
+.quant-table th {
+    font-family: var(--font-ui);
+    font-size: 11px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    letter-spacing: 0.04em;
+}
+
+.tier-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.tier-badge.LOCK,
+.tier-badge.STRONG {
+    background: rgba(13, 148, 136, 0.16);
+    color: var(--cyan);
+}
+
+.tier-badge.VALUE,
+.tier-badge.LEAN {
+    background: rgba(217, 119, 6, 0.16);
+    color: var(--amber);
+}
+
+.tier-badge.NO_BET {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--text-dim);
+}
+
+.parlay-card {
+    background: linear-gradient(135deg, rgba(13, 148, 136, 0.12), rgba(15, 23, 42, 0.04));
+    border: 1px solid var(--cyan);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 16px;
+}

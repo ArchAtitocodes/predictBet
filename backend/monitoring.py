@@ -152,6 +152,8 @@ class SystemMonitor:
                       threshold_warning=1000, threshold_critical=3000, unit="ms")
         self.register("betika_latency_ms", window_seconds=600,
                       threshold_warning=1000, threshold_critical=3000, unit="ms")
+        self.register("cache_hit_rate", window_seconds=1800,
+                      threshold_warning=30, threshold_critical=10, unit="pct")
         self.register("cache_hit_rate_pct", window_seconds=1800,
                       threshold_warning=30, threshold_critical=10, unit="pct")
         self.register("brier_score_rolling", window_seconds=86400,
@@ -249,15 +251,19 @@ class AlertLog:
                 )
                 conn.commit()
 
-    def recent(self, hours: int = 24) -> list[dict]:
+    def recent(self, hours: int = 24, limit: Optional[int] = None) -> list[dict]:
         cutoff = time.time() - hours * 3600
+        sql = (
+            "SELECT severity, metric, message, value, threshold, timestamp, tags "
+            "FROM alerts WHERE timestamp >= ? ORDER BY timestamp DESC"
+        )
+        params: list[Any] = [cutoff]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
         with self._lock:
             with sqlite3.connect(self.db_path, timeout=15.0) as conn:
-                rows = conn.execute(
-                    "SELECT severity, metric, message, value, threshold, timestamp, tags "
-                    "FROM alerts WHERE timestamp >= ? ORDER BY timestamp DESC",
-                    (cutoff,),
-                ).fetchall()
+                rows = conn.execute(sql, params).fetchall()
         return [
             {
                 "severity": r[0], "metric": r[1], "message": r[2],
@@ -356,7 +362,7 @@ def _encode_monitoring_metrics(metrics: dict) -> dict:
     """Helper that exercises math.sqrt and timedelta for metric processing."""
     now = datetime.now()
     future = now + timedelta(hours=1)
-    out = {}
+    out: dict[str, Any] = {}
     for k, v in metrics.items():
         if isinstance(v, (int, float)):
             out[k] = math.sqrt(abs(v)) if v != 0 else 0.0

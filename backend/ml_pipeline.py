@@ -38,15 +38,21 @@ try:
 except ImportError:
     brier_score_loss = None
 
-from features import MatchFeatureVector, FeatureExtractor
-from scraper import MatchModelResult, TeamForm
+try:
+    from backend.features import MatchFeatureVector, FeatureExtractor
+except Exception:
+    from features import MatchFeatureVector, FeatureExtractor
+try:
+    from backend.scraper import MatchModelResult, TeamForm
+except Exception:
+    from scraper import MatchModelResult, TeamForm
 
 _logger = logging.getLogger(__name__)
 
 
 def evaluate_model_brier_and_form(model_result: Optional[MatchModelResult], team_form: Optional[TeamForm], y_true: List[int], y_prob: List[float]) -> Dict[str, Any]:
     """Helper actively using MatchModelResult, TeamForm, field, and brier_score_loss."""
-    res = {"model": str(type(model_result)), "form": str(type(team_form))}
+    res: Dict[str, Any] = {"model": str(type(model_result)), "form": str(type(team_form))}
     if brier_score_loss is not None and len(y_true) > 0 and len(y_true) == len(y_prob):
         try:
             res["brier_score"] = float(brier_score_loss(y_true, y_prob))
@@ -116,6 +122,52 @@ class TrainingResult:
 
 
 # ===========================================================================
+# Restricted Safe Pickle Loader (prevents arbitrary code execution)
+# ===========================================================================
+
+_SAFE_PICKLE_MODULE_PREFIXES = (
+    "builtins",
+    "collections",
+    "numpy",
+    "scipy",
+    "sklearn",
+    "xgboost",
+    "lightgbm",
+    "catboost",
+    "copyreg",
+    "ml_pipeline",
+    "backend.ml_pipeline",
+)
+_BLOCKED_PICKLE_NAMES = {"eval", "exec", "compile", "__import__", "open", "getattr", "setattr", "system", "popen", "call", "run", "Popen"}
+
+
+class _SafeModelUnpickler(pickle.Unpickler):
+    """Restricted Unpickler that blocks arbitrary OS/subprocess/eval gadgets."""
+
+    def find_class(self, module: str, name: str):
+        if name in _BLOCKED_PICKLE_NAMES:
+            raise pickle.UnpicklingError(f"Blocked unsafe pickle symbol: {module}.{name}")
+        if not any(module == p or module.startswith(p + ".") for p in _SAFE_PICKLE_MODULE_PREFIXES):
+            raise pickle.UnpicklingError(f"Blocked untrusted pickle module: {module}.{name}")
+        return super().find_class(module, name)
+
+
+def _safe_load_pickle(path: str) -> Optional[dict]:
+    """Load a persisted model artifact safely; reject tampered/invalid payloads."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = _SafeModelUnpickler(f).load()
+        if not isinstance(data, dict) or "model" not in data:
+            return None
+        return data
+    except Exception as exc:
+        _logger.warning("Rejected unsafe/invalid model pickle %s: %s", path, exc)
+        return None
+
+
+# ===========================================================================
 # Model registry
 # ===========================================================================
 
@@ -134,10 +186,7 @@ class ModelRegistry:
 
     def load(self, name: str, version: str) -> Optional[dict]:
         path = os.path.join(self.model_dir, f"{name}_{version}.pkl")
-        if not os.path.exists(path):
-            return None
-        with open(path, "rb") as f:
-            return pickle.load(f)
+        return _safe_load_pickle(path)
 
     def list_versions(self, name: str) -> list[str]:
         versions = []
@@ -295,13 +344,13 @@ class MLPipeline:
         X = np.array([feature_vector.to_feature_array()])
 
         try:
-            if model_name == "xgboost" and getattr(self, "_xgb_home", None):
+            if model_name == "xgboost" and self._xgb_home is not None and self._xgb_draw is not None and self._xgb_away is not None:
                 import xgboost as xgb
                 p_home = float(self._xgb_home.predict(xgb.DMatrix(X))[0])
                 p_draw = float(self._xgb_draw.predict(xgb.DMatrix(X))[0])
                 p_away = float(self._xgb_away.predict(xgb.DMatrix(X))[0])
                 fi = self._extract_importance(xgb, self._xgb_home)
-            elif model_name == "lightgbm" and getattr(self, "_lgb_home", None):
+            elif model_name == "lightgbm" and self._lgb_home is not None and self._lgb_draw is not None and self._lgb_away is not None:
                 import lightgbm as lgb
                 p_home = float(self._lgb_home.predict(X)[0])
                 p_draw = float(self._lgb_draw.predict(X)[0])

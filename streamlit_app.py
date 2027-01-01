@@ -34,11 +34,10 @@ import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 
+import streamlit as st
 try:
-    import streamlit as st
     from streamlit_option_menu import option_menu
 except ImportError:
-    st = None
     option_menu = None
 
 _BACKEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend")
@@ -51,14 +50,18 @@ if _BACKEND_DIR not in sys.path:
 from backend.deep_scraper import (
     BetikaClient,
     ESPNScraperClient,
+    FootballDataClient,
     WikipediaTeamScraper,
     HeadToHeadFetcher,
     FormMomentumCalculator,
     MultiMarketPredictor,
     EloRatingScraper,
+    TeamForm,
     build_model,
     compare_to_market,
     devig_1x2,
+    devig_shin_1x2,
+    dixon_coles_tau,
     poisson_pmf,
     betting_site_registry,
     fetch_team_stock_data,
@@ -77,6 +80,8 @@ from backend.analytics import (
     _blend_estimator_goals,
     update_model_probabilities,
     generate_scoreline_heatmap,
+    kelly_simultaneous_scale,
+    simulate_bankroll_paths,
 )
 from backend.intelligence import (
     ConfidenceTier,
@@ -90,6 +95,8 @@ from backend.intelligence import (
     MLEnhancedEnsemble,
     PredictionLedger,
 )
+from backend.contracts import canonical_stake, canonical_prediction_dict
+from backend.source_status import SOURCE_STATUS
 from backend.aiBetModel.integration import (
     build_market_assessments,
     build_stake_recommendations,
@@ -98,7 +105,24 @@ from backend.aiBetModel.integration import (
     render_match_report,
 )
 from backend.aiBetModel.quality import EvidenceChecklist, grade_data_quality
-from backend.aiBetModel.market import expected_value, devig_proportional, implied_probability, classify_efficiency
+from backend.aiBetModel.market import expected_value, devig_proportional, devig_shin, implied_probability, classify_efficiency
+from backend.aiBetModel.models import monte_carlo_simulation
+from backend.aggressive_scraper import (
+    AggressiveMatchIntelCollector,
+    ESPNGlobalScanner,
+    FootballDataUKScraper,
+    GLOBAL_ESPN_LEAGUES,
+    FOOTBALL_DATA_UK_DIVISIONS,
+    extract_betika_all_markets,
+    detect_arbitrage_1x2,
+)
+from backend.quant_engine import (
+    compute_context_adjustments,
+    evaluate_all_markets,
+    build_optimal_parlay,
+    run_fduk_rolling_backtest,
+)
+from backend.pdf_report import build_pdf
 
 # ---------------------------------------------------------------------------
 # Theme system
@@ -296,16 +320,64 @@ def _day_label(dt: Optional[datetime], now: datetime) -> str:
     return local.strftime("%a, %d %b")
 
 
-def _tier_for_edge(edge_pct: float, confidence: int = 50) -> str:
-    if edge_pct > 15 and confidence >= 60:
+def _tier_for_edge(edge_pct: float, confidence: int = 50, data_grade: str = "B") -> str:
+    if data_grade.upper() in ("D", "F"):
+        return "NO_BET"
+    if edge_pct > 15 and confidence >= 60 and data_grade.upper() == "A":
         return "LOCK"
-    if edge_pct > 8 and confidence >= 50:
+    if edge_pct > 8 and confidence >= 50 and data_grade.upper() in ("A", "B"):
         return "STRONG"
     if edge_pct > 3 and confidence >= 35:
         return "VALUE"
     if edge_pct > 0:
         return "LEAN"
     return "NO_BET"
+
+
+def _outcome_odds(row: dict) -> float:
+    best_outcome = str(row.get("best_outcome", "none")).lower()
+    if best_outcome == "home":
+        return _safe_float(row.get("home_odd") or row.get("offered_odds"))
+    if best_outcome == "draw":
+        return _safe_float(row.get("draw_odd") or row.get("offered_odds"))
+    if best_outcome == "away":
+        return _safe_float(row.get("away_odd") or row.get("offered_odds"))
+    return _safe_float(row.get("offered_odds"))
+
+
+def _outcome_prob(row: dict) -> float:
+    best_outcome = str(row.get("best_outcome", "none")).lower()
+    if best_outcome == "home":
+        return _safe_float(row.get("home_win_prob"))
+    if best_outcome == "draw":
+        return _safe_float(row.get("draw_prob"))
+    if best_outcome == "away":
+        return _safe_float(row.get("away_win_prob"))
+    return _safe_float(row.get("model_prob_best"))
+
+
+def _upsert_predictions(new_recs: list[dict]):
+    """Insert or update predictions in session state deduplicated by fixture identity."""
+    existing = st.session_state.predictions
+    index_map = {}
+    for idx, rec in enumerate(existing):
+        key = (
+            str(rec.get("home_team", "")).strip().lower(),
+            str(rec.get("away_team", "")).strip().lower(),
+            str(rec.get("start_time", "")).strip(),
+        )
+        index_map[key] = idx
+    for rec in new_recs:
+        key = (
+            str(rec.get("home_team", "")).strip().lower(),
+            str(rec.get("away_team", "")).strip().lower(),
+            str(rec.get("start_time", "")).strip(),
+        )
+        if key in index_map:
+            existing[index_map[key]] = rec
+        else:
+            index_map[key] = len(existing)
+            existing.append(rec)
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -327,7 +399,7 @@ _TIER_ORDER = {"LOCK": 0, "STRONG": 1, "VALUE": 2, "LEAN": 3, "NO_BET": 4}
 
 
 def _sorted_predictions() -> list[dict]:
-    def sort_key(p: dict) -> tuple[int, float]:
+    def sort_key(p: dict) -> tuple[int, float, float]:
         tier_rank = _TIER_ORDER.get(str(p.get("confidence_tier", "NO_BET")).upper(), 99)
         confidence = float(p.get("confidence_score", 0) or 0)
         edge = float(p.get("edge_pct", 0) or 0)
@@ -354,9 +426,11 @@ def _init_session():
     if "selected_match_label" not in st.session_state:
         st.session_state.selected_match_label = None
     if "auto_analyze" not in st.session_state:
-        st.session_state.auto_analyze = False
+        st.session_state.auto_analyze = True
     if "auto_analyze_running" not in st.session_state:
         st.session_state.auto_analyze_running = False
+    if "last_analyzed_refresh" not in st.session_state:
+        st.session_state.last_analyzed_refresh = 0
     if THEME_KEY not in st.session_state:
         st.session_state[THEME_KEY] = "dark"
 
@@ -369,7 +443,7 @@ def _evidence_checklist_from_row(row: dict) -> EvidenceChecklist:
     return EvidenceChecklist(
         lineups_confirmed=bool(row.get("lineups_confirmed", False)),
         injuries_verified=bool(row.get("injuries_verified", False)),
-        odds_verified=bool(row.get("market_comparison") is not None),
+        odds_verified=row.get("market_comparison") is not None,
         xg_data_available=bool(row.get("xg_available", False)),
         team_strength_metrics_available=bool(row.get("elo_available", False)),
         historical_h2h_available=bool(row.get("h2h_available", False)),
@@ -383,12 +457,12 @@ def _evidence_checklist_from_row(row: dict) -> EvidenceChecklist:
 # ---------------------------------------------------------------------------
 
 def _fetch_team_intel(team_name: str, league_slug: str) -> dict:
-    info = {"elo": None, "squad_value": None, "manager": None, "stadium": None, "wikipedia_available": False}
+    info: dict[str, Any] = {"elo": None, "squad_value": None, "manager": None, "stadium": None, "wikipedia_available": False}
     try:
         elo_scraper = EloRatingScraper()
         info["elo"] = elo_scraper.get_club_elo(team_name)
-    except Exception:
-        pass
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("aggressive_intel", ex)
     try:
         wiki = WikipediaTeamScraper()
         wiki_info = wiki.get_team_info(team_name)
@@ -396,199 +470,386 @@ def _fetch_team_intel(team_name: str, league_slug: str) -> dict:
             info["manager"] = wiki_info.get("manager")
             info["stadium"] = wiki_info.get("stadium")
             info["wikipedia_available"] = True
-    except Exception:
-        pass
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("aggressive_intel", ex)
     try:
         stock = fetch_team_stock_data(team_name)
         if stock:
             info["squad_value"] = stock.get("market_cap")
-    except Exception:
-        pass
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("wiki", ex)
     return info
+
+
+def _search_espn_team_variants(espn: ESPNScraperClient, team_name: str) -> list[dict]:
+    res = espn.search_team(team_name)
+    if res:
+        return res
+    variants = [
+        team_name.split(" FC")[0].strip(),
+        team_name.split(" BK")[0].strip(),
+        team_name.split(" AC ")[-1].strip() if "AC " in team_name else team_name,
+        team_name.split(" AFC")[0].strip(),
+        team_name.split(" SC")[0].strip(),
+        team_name.split(" CF")[0].strip(),
+        team_name.replace("United", "Utd").strip(),
+        team_name.replace("Utd", "United").strip(),
+    ]
+    for alt in variants:
+        if alt and alt != team_name:
+            res = espn.search_team(alt)
+            if res:
+                return res
+    return []
+
+
+def _insufficient_data_record(
+    home_name: str,
+    away_name: str,
+    odds_h: float,
+    odds_d: float,
+    odds_a: float,
+    league_slug: str,
+    home_intel: dict,
+    away_intel: dict,
+    reason: str,
+    sample_home: int = 0,
+    sample_away: int = 0,
+) -> dict:
+    """Return an honest NO_BET record when real match history is missing (never fabricate data)."""
+    has_odds = (odds_h > 1.0 and odds_d > 1.0 and odds_a > 1.0)
+    shin_probs = devig_shin_1x2(odds_h, odds_d, odds_a) if has_odds else (0.0, 0.0, 0.0)
+    overround_pct = round((1.0 / odds_h + 1.0 / odds_d + 1.0 / odds_a - 1.0) * 100.0, 2) if has_odds else None
+    return {
+        "match_label": f"{home_name} vs {away_name}",
+        "home_team": home_name,
+        "away_team": away_name,
+        "start_time": "",
+        "competition_name": league_slug,
+        "category": "",
+        "home_odd": odds_h if odds_h > 1.0 else None,
+        "draw_odd": odds_d if odds_d > 1.0 else None,
+        "away_odd": odds_a if odds_a > 1.0 else None,
+        "offered_odds": None,
+        "venue": home_intel.get("stadium"),
+        "manager_home": home_intel.get("manager"),
+        "manager_away": away_intel.get("manager"),
+        "squad_value_home": home_intel.get("squad_value"),
+        "squad_value_away": away_intel.get("squad_value"),
+        "elo_home": home_intel.get("elo"),
+        "elo_away": away_intel.get("elo"),
+        "expected_home_goals": 0.0,
+        "expected_away_goals": 0.0,
+        "xga_home": 0.0,
+        "xga_away": 0.0,
+        "home_win_prob": round(shin_probs[0] * 100, 1) if has_odds else 0.0,
+        "draw_prob": round(shin_probs[1] * 100, 1) if has_odds else 0.0,
+        "away_win_prob": round(shin_probs[2] * 100, 1) if has_odds else 0.0,
+        "over_1_5_prob": 0.0,
+        "over_2_5_prob": 0.0,
+        "over_3_5_prob": 0.0,
+        "under_2_5_prob": 0.0,
+        "btts_yes_prob": 0.0,
+        "double_chance_1x": 0.0,
+        "double_chance_12": 0.0,
+        "double_chance_x2": 0.0,
+        "correct_score_top5": [],
+        "most_likely_score": "N/A",
+        "home_over_0_5": 0.0,
+        "home_over_1_5": 0.0,
+        "away_over_0_5": 0.0,
+        "away_over_1_5": 0.0,
+        "best_outcome": "none",
+        "edge_pct": 0.0,
+        "shin_edge_pct": 0.0,
+        "ev_pct": 0.0,
+        "fair_odds_best": 0.0,
+        "market_fair_odds_best": 0.0,
+        "confidence_tier": "NO_BET",
+        "confidence_score": 0,
+        "risk_score": 100,
+        "risk_label": "High",
+        "stake_suggestion_pct": 0.0,
+        "conservative_stake_pct": 0.0,
+        "conservative_stake_note": reason,
+        "market_efficiency": "N/A",
+        "market_assessments": [],
+        "stake_recommendations": {},
+        "conservative_scouting_narrative": reason,
+        "comparison_table_md": "",
+        "implied_probs_list": [implied_probability(o) for o in (odds_h, odds_d, odds_a)] if has_odds else [],
+        "fair_probs_list": devig_shin([odds_h, odds_d, odds_a]) if has_odds else [],
+        "data_grade": "F",
+        "data_available": False,
+        "market_overround_pct": overround_pct,
+        "model_prob_best": 0.0,
+        "market_implied_best": 0.0,
+        "model": {},
+        "market_comparison": None,
+        "momentum_home": {"available": False},
+        "momentum_away": {"available": False},
+        "h2h_summary": {},
+        "h2h_available": False,
+        "h2h_matches": [],
+        "scouting_narrative": f"NO BET — {reason}",
+        "sample_size_home": sample_home,
+        "sample_size_away": sample_away,
+        "reasons_for": [],
+        "reasons_against": [reason],
+        "elo_available": home_intel.get("elo") is not None and away_intel.get("elo") is not None,
+        "xg_available": False,
+        "lineups_confirmed": False,
+        "injuries_verified": False,
+        "conflicting_sources": False,
+        "model_agreement_score": 0.0,
+        "estimators_used": [],
+        "estimator_breakdown": [],
+    }
 
 
 def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d: float = 0, odds_a: float = 0,
                         decay: float = 0.92, shrinkage_k: float = 6.0, home_advantage: float = 1.0,
                         fixture: Optional[dict] = None):
-    _settings_decay = _safe_float(st.session_state.get("default_decay"), decay)
-    _settings_k = _safe_float(st.session_state.get("default_shrinkage_k"), shrinkage_k)
-    _settings_hadv = _safe_float(st.session_state.get("default_home_adv"), home_advantage)
-    if decay == 0.92:
-        decay = _settings_decay
-    if shrinkage_k == 6.0:
-        shrinkage_k = _settings_k
-    if home_advantage == 1.0:
-        home_advantage = _settings_hadv
     espn = ESPNScraperClient()
-    home_results = espn.search_team(home_name)
-    away_results = espn.search_team(away_name)
-    if not home_results:
-        for alt in [home_name.split(" FC")[0].strip(), home_name.split(" BK")[0].strip(),
-                    home_name.split(" AC ")[-1].strip() if "AC " in home_name else home_name,
-                    home_name.split(" AFC")[0].strip()]:
-            home_results = espn.search_team(alt)
-            if home_results:
-                break
-    if not away_results:
-        for alt in [away_name.split(" FC")[0].strip(), away_name.split(" BK")[0].strip(),
-                    away_name.split(" AC ")[-1].strip() if "AC " in away_name else away_name,
-                    away_name.split(" AFC")[0].strip()]:
-            away_results = espn.search_team(alt)
-            if away_results:
-                break
+    home_results = _search_espn_team_variants(espn, home_name)
+    away_results = _search_espn_team_variants(espn, away_name)
 
-    if not home_results or not away_results:
-        try:
-            from backend.scraper import WikipediaTeamScraper, EloRatingScraper, TeamForm
-            import random
-            random.seed(42)
-            wiki = WikipediaTeamScraper()
-            elo_scraper = EloRatingScraper()
-            league_slug = fixture.get("league_slug", "eng.1") if fixture else "eng.1"
-            league_home, league_away = espn.fetch_league_averages(league_slug)
-            synthetic_matches = 5
-            if not home_results:
-                home_elo = elo_scraper.get_club_elo(home_name)
-                home_goals = [max(0, round(random.gauss(league_home, 1.0))) for _ in range(synthetic_matches)]
-                home_away_goals = [max(0, round(random.gauss(league_away, 1.0))) for _ in range(synthetic_matches)]
-                home_form = TeamForm(team_name=home_name, matches_played=synthetic_matches,
-                                     goals_scored=home_goals, goals_conceded=home_away_goals)
-                home_info = {"id": f"wiki_{home_name}", "name": home_name, "league": league_slug, "elo": home_elo}
-            if not away_results:
-                away_elo = elo_scraper.get_club_elo(away_name)
-                away_goals = [max(0, round(random.gauss(league_away, 1.0))) for _ in range(synthetic_matches)]
-                away_home_goals = [max(0, round(random.gauss(league_home, 1.0))) for _ in range(synthetic_matches)]
-                away_form = TeamForm(team_name=away_name, matches_played=synthetic_matches,
-                                     goals_scored=away_goals, goals_conceded=away_home_goals)
-                away_info = {"id": f"wiki_{away_name}", "name": away_name, "league": league_slug, "elo": away_elo}
-        except Exception:
-            raise RuntimeError("Could not resolve one or both team names on ESPN API or fallback sources.")
-    else:
-        home_info = home_results[0]
-        away_info = away_results[0]
-        league_slug = home_info.get("league") or away_info.get("league") or "eng.1"
-        home_form = espn.fetch_recent_matches(home_info["id"], league_slug)
-        away_form = espn.fetch_recent_matches(away_info["id"], league_slug)
-        league_home, league_away = espn.fetch_league_averages(league_slug)
+    league_slug = (fixture.get("competition_name") or fixture.get("league_slug") or "eng.1") if fixture else "eng.1"
+    home_info = home_results[0] if home_results else {"id": "", "name": home_name, "league": league_slug}
+    away_info = away_results[0] if away_results else {"id": "", "name": away_name, "league": league_slug}
+    resolved_league = home_info.get("league") or away_info.get("league") or "eng.1"
+
+    home_form = espn.fetch_recent_matches(home_info["id"], resolved_league) if home_info.get("id") else TeamForm(home_name, 0, [], [])
+    away_form = espn.fetch_recent_matches(away_info["id"], resolved_league) if away_info.get("id") else TeamForm(away_name, 0, [], [])
+    league_home, league_away = espn.fetch_league_averages(resolved_league)
 
     if home_form.matches_played == 0 or away_form.matches_played == 0:
-        from backend.scraper import TeamForm
-        import random
-        random.seed(42)
-        synthetic_matches = 5
+        try:
+            fd = FootballDataClient()
+            if fd.api_key:
+                if home_form.matches_played == 0:
+                    t_id = fd.find_team_id(home_name)
+                    if t_id:
+                        home_form = fd.recent_results(t_id, home_name)
+                if away_form.matches_played == 0:
+                    t_id = fd.find_team_id(away_name)
+                    if t_id:
+                        away_form = fd.recent_results(t_id, away_name)
+        except Exception as ex:
+            SOURCE_STATUS.record_failure("stock", ex)
+
+    home_intel = _fetch_team_intel(home_name, resolved_league)
+    away_intel = _fetch_team_intel(away_name, resolved_league)
+
+    if home_form.matches_played == 0 or away_form.matches_played == 0:
+        missing = []
         if home_form.matches_played == 0:
-            home_goals = [max(0, round(random.gauss(league_home, 1.0))) for _ in range(synthetic_matches)]
-            away_goals = [max(0, round(random.gauss(league_away, 1.0))) for _ in range(synthetic_matches)]
-            home_form = TeamForm(team_name=home_name, matches_played=synthetic_matches,
-                                 goals_scored=home_goals, goals_conceded=away_goals)
+            missing.append(home_name)
         if away_form.matches_played == 0:
-            home_goals = [max(0, round(random.gauss(league_home, 1.0))) for _ in range(synthetic_matches)]
-            away_goals = [max(0, round(random.gauss(league_away, 1.0))) for _ in range(synthetic_matches)]
-            away_form = TeamForm(team_name=away_name, matches_played=synthetic_matches,
-                                 goals_scored=away_goals, goals_conceded=home_goals)
+            missing.append(away_name)
+        return _insufficient_data_record(
+            home_name, away_name, odds_h, odds_d, odds_a, resolved_league,
+            home_intel, away_intel,
+            f"No verified match history found for {', '.join(missing)} (data never fabricated).",
+            sample_home=home_form.matches_played,
+            sample_away=away_form.matches_played,
+        )
 
     model = build_model(home_form, away_form, league_home, league_away,
                         home_advantage=home_advantage, decay=decay, shrinkage_k=shrinkage_k)
+    base_xg_home = model.expected_home_goals
+    base_xg_away = model.expected_away_goals
+
     glm_res = fit_poisson_glm_ratings(home_form, away_form, league_home, league_away)
     sm_res = fit_statsmodels_glm_ratings(home_form, away_form, league_home, league_away)
     sk_res = fit_sklearn_poisson_ratings(home_form, away_form, league_home, league_away)
-    blended = _blend_estimator_goals([glm_res, sm_res, sk_res])
+
+    estimator_breakdown = [
+        {"Model": "Shrinkage + Dixon-Coles + ELO", "xG Home": round(base_xg_home, 2), "xG Away": round(base_xg_away, 2)},
+    ]
+    if glm_res:
+        estimator_breakdown.append({"Model": "Scipy Poisson MLE", "xG Home": round(glm_res[0] * home_advantage, 2), "xG Away": round(glm_res[1], 2)})
+    if sm_res:
+        estimator_breakdown.append({"Model": "Statsmodels Poisson GLM", "xG Home": round(sm_res[0] * home_advantage, 2), "xG Away": round(sm_res[1], 2)})
+    if sk_res:
+        estimator_breakdown.append({"Model": "Sklearn Poisson Regressor", "xG Home": round(sk_res[0] * home_advantage, 2), "xG Away": round(sk_res[1], 2)})
+
+    ensemble = build_ensemble(home_form, away_form, base_xg_home, base_xg_away,
+                              league_home, league_away, shrinkage_model=model)
+    blended = _blend_estimator_goals([
+        (base_xg_home / max(home_advantage, 1e-6), base_xg_away),
+        glm_res,
+        sm_res,
+        sk_res,
+        (ensemble.expected_home_goals / max(home_advantage, 1e-6), ensemble.expected_away_goals) if ensemble else None,
+    ])
     if blended:
         update_model_probabilities(model, blended[0] * home_advantage, blended[1])
+        estimator_breakdown.append({
+            "Model": f"Final Ensemble (agreement {ensemble.agreement_score if ensemble else 0.5:.2f})",
+            "xG Home": round(model.expected_home_goals, 2),
+            "xG Away": round(model.expected_away_goals, 2),
+        })
 
-    market_comp = None
-    if odds_h > 1.0 and odds_d > 1.0 and odds_a > 1.0:
-        market_comp = compare_to_market(model, odds_h, odds_d, odds_a)
+    # Aggressive multi-source context enrichment (Understat xG, fduk shots, Open-Meteo weather, RSS news)
+    intel_bundle = None
+    ctx_adj = {"home_multiplier": 1.0, "away_multiplier": 1.0, "notes": [], "home_regression": None, "away_regression": None}
+    try:
+        collector = AggressiveMatchIntelCollector()
+        intel_bundle = collector.collect(
+            home_name, away_name, league_slug=resolved_league,
+            espn_event_id=str(fixture.get("espn_event_id", "")) if fixture else "",
+            venue_hint=str(fixture.get("venue") or home_intel.get("stadium") or "") if fixture else str(home_intel.get("stadium") or ""),
+        )
+        ctx_adj = compute_context_adjustments(intel_bundle)
+        if ctx_adj["home_multiplier"] != 1.0 or ctx_adj["away_multiplier"] != 1.0:
+            adj_h = model.expected_home_goals * ctx_adj["home_multiplier"]
+            adj_a = model.expected_away_goals * ctx_adj["away_multiplier"]
+            update_model_probabilities(model, adj_h, adj_a)
+            estimator_breakdown.append({
+                "Model": "Context-Adjusted (xG + Weather + Fatigue + News)",
+                "xG Home": round(model.expected_home_goals, 2),
+                "xG Away": round(model.expected_away_goals, 2),
+            })
+        if intel_bundle.elo_home and not home_intel.get("elo"):
+            home_intel["elo"] = intel_bundle.elo_home
+        if intel_bundle.elo_away and not away_intel.get("elo"):
+            away_intel["elo"] = intel_bundle.elo_away
+        if intel_bundle.wiki_home and not home_intel.get("stadium"):
+            home_intel["stadium"] = intel_bundle.wiki_home.get("stadium")
+            home_intel["manager"] = home_intel.get("manager") or intel_bundle.wiki_home.get("manager")
+        if intel_bundle.wiki_away and not away_intel.get("manager"):
+            away_intel["manager"] = intel_bundle.wiki_away.get("manager")
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("aggressive_intel", ex)
 
-    devig_probs = devig_1x2(odds_h, odds_d, odds_a)
+    canonical = canonical_prediction_dict(
+        raw_probabilities={"H": model.home_win_prob, "D": model.draw_prob, "A": model.away_win_prob},
+        odds={"H": odds_h, "D": odds_d, "A": odds_a},
+        confidence=model.confidence_score(),
+        data_grade="B",
+    )
+    model.home_win_prob = canonical["probabilities"]["H"]
+    model.draw_prob = canonical["probabilities"]["D"]
+    model.away_win_prob = canonical["probabilities"]["A"]
+
+    has_odds = (odds_h > 1.0 and odds_d > 1.0 and odds_a > 1.0)
+    markets_odds = extract_betika_all_markets(fixture) if fixture else {}
+    if has_odds and "1x2" not in markets_odds:
+        markets_odds["1x2"] = {"home": odds_h, "draw": odds_d, "away": odds_a}
+    if fixture and fixture.get("over_odd") and fixture.get("under_odd") and str(fixture.get("ou_line", "")) == "2.5":
+        markets_odds.setdefault("ou_2_5", {"over": _safe_float(fixture["over_odd"]), "under": _safe_float(fixture["under_odd"])})
+    market_comp = compare_to_market(model, odds_h, odds_d, odds_a) if has_odds else None
+    devig_probs = devig_shin_1x2(odds_h, odds_d, odds_a) if has_odds else (0.0, 0.0, 0.0)
 
     multi = MultiMarketPredictor.predict(model.expected_home_goals, model.expected_away_goals)
     momentum_home = FormMomentumCalculator.calculate(home_form)
     momentum_away = FormMomentumCalculator.calculate(away_form)
-    ensemble = build_ensemble(home_form, away_form, model.expected_home_goals, model.expected_away_goals,
-                              league_home, league_away, shrinkage_model=model)
 
     try:
-        espn_ids = {home_info.get("id"), away_info.get("id")}
         h2h_fetcher = HeadToHeadFetcher()
-        h2h_raw = h2h_fetcher.get_h2h(home_info.get("id"), away_info.get("id"), league_slug)
-        h2h_summary = h2h_fetcher.h2h_summary(home_info.get("id"), away_info.get("id"), home_name, away_name, league_slug) if h2h_raw else {}
-    except Exception:
+        h2h_raw = h2h_fetcher.get_h2h(home_info.get("id"), away_info.get("id"), resolved_league) if home_info.get("id") and away_info.get("id") else []
+        h2h_summary = h2h_fetcher.h2h_summary(home_info.get("id"), away_info.get("id"), home_name, away_name, resolved_league) if h2h_raw else {}
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("h2h", ex)
         h2h_raw = []
         h2h_summary = {}
 
-    home_intel = _fetch_team_intel(home_name, league_slug)
-    away_intel = _fetch_team_intel(away_name, league_slug)
-
-    edges = {
-        "home": market_comp["home"]["edge_pct_points"] if market_comp else 0,
-        "draw": market_comp["draw"]["edge_pct_points"] if market_comp else 0,
-        "away": market_comp["away"]["edge_pct_points"] if market_comp else 0,
-    }
-    best_outcome = max(edges, key=edges.get) if market_comp else "none"
-    best_edge = edges.get(best_outcome, 0)
     confidence_raw = model.confidence_score()
-    tier = _tier_for_edge(best_edge, confidence_raw)
-
-    offered = odds_h if best_outcome == "home" else (odds_d if best_outcome == "draw" else odds_a)
-    stake_res = AggressiveStakeEngine.suggest(ConfidenceTier[tier], max(best_edge / 100, 0), offered)
-    stake_pct = stake_res.get("stake_pct", 0)
-
-    best_model_prob = model.home_win_prob if best_outcome == "home" else (
-        model.draw_prob if best_outcome == "draw" else model.away_win_prob)
-    best_market_implied = (market_comp[best_outcome]["market_implied_pct"] if market_comp and best_outcome != "none" else 0)
-    fair_odds = (1 / best_market_implied) if best_market_implied > 0 else 0
-    ev_pct = expected_value(best_model_prob, offered) * 100 if offered > 1 else 0
-
-    risk_score = max(0, 100 - confidence_raw - best_edge * 2)
-    if (home_form.matches_played + away_form.matches_played) < 10:
-        risk_score = min(100, risk_score + 20)
-    if ensemble and ensemble.agreement_score < 0.6:
-        risk_score = min(100, risk_score + 15)
-    risk_label = "Low" if risk_score < 35 else ("Medium" if risk_score < 65 else "High")
 
     row_for_evidence = {
         "sample_size_home": home_form.matches_played,
         "sample_size_away": away_form.matches_played,
         "market_comparison": market_comp,
         "xg_available": True,
-        "elo_available": home_intel.get("elo") is not None,
+        "elo_available": home_intel.get("elo") is not None and away_intel.get("elo") is not None,
         "h2h_available": bool(h2h_raw),
         "conflicting_sources": ensemble.agreement_score < 0.6 if ensemble else False,
     }
-    data_grade = grade_data_quality(_evidence_checklist_from_row(row_for_evidence))
-
-    has_odds = (odds_h > 1.0 and odds_d > 1.0 and odds_a > 1.0)
-    implied_probs_list = [implied_probability(o) for o in (odds_h, odds_d, odds_a)] if has_odds else []
-    fair_probs_list = devig_proportional([odds_h, odds_d, odds_a]) if has_odds else []
-    efficiency_class = classify_efficiency(best_edge / 100.0) if best_outcome != "none" else "N/A"
-
-    market_assessments_data = build_market_assessments(
-        model.home_win_prob, model.draw_prob, model.away_win_prob,
-        odds_h if has_odds else 2.0, odds_d if has_odds else 3.2, odds_a if has_odds else 3.5
-    ) if has_odds else []
-
-    conservative_stake_obj = suggest_stake(best_model_prob, offered if offered > 1 else 2.0, best_outcome, confidence_raw / 100.0)
-
-    data_grade_checklist = build_data_quality_checklist(
+    data_grade = build_data_quality_checklist(
         model.home_win_prob, model.draw_prob, model.away_win_prob,
         odds_home=odds_h if has_odds else None,
         odds_draw=odds_d if has_odds else None,
         odds_away=odds_a if has_odds else None,
         xg_available=True,
-        team_strength_metrics_available=True,
+        team_strength_metrics_available=row_for_evidence["elo_available"],
         historical_h2h_available=bool(h2h_raw),
         lineups_confirmed=False,
         injuries_verified=False,
-        conflicting_sources=ensemble.agreement_score < 0.6 if ensemble else False,
+        conflicting_sources=row_for_evidence["conflicting_sources"],
         small_sample_size=(home_form.matches_played + away_form.matches_played) < 10,
+    ) or grade_data_quality(_evidence_checklist_from_row(row_for_evidence))
+
+    # Select best +EV 1X2 outcome using Shin favorite-longshot-adjusted edge and positive EV
+    outcome_candidates = {}
+    if market_comp:
+        for side, mod_p, odd_val in (
+            ("home", model.home_win_prob, odds_h),
+            ("draw", model.draw_prob, odds_d),
+            ("away", model.away_win_prob, odds_a),
+        ):
+            ev_val = expected_value(mod_p, odd_val) * 100.0
+            shin_edge_val = market_comp[side].get("shin_edge_pct_points", market_comp[side]["edge_pct_points"])
+            outcome_candidates[side] = {
+                "ev_pct": ev_val,
+                "shin_edge": shin_edge_val,
+                "prop_edge": market_comp[side]["edge_pct_points"],
+                "odds": odd_val,
+                "prob": mod_p,
+                "market_implied_pct": market_comp[side].get("shin_implied_pct", market_comp[side]["market_implied_pct"]),
+            }
+
+    best_outcome = "none"
+    if outcome_candidates:
+        positive_ev = {k: v for k, v in outcome_candidates.items() if v["ev_pct"] > 0 and v["shin_edge"] > 0}
+        if positive_ev:
+            best_outcome = max(positive_ev, key=lambda k: positive_ev[k]["ev_pct"])
+        else:
+            best_outcome = max(outcome_candidates, key=lambda k: outcome_candidates[k]["shin_edge"])
+
+    best_info = outcome_candidates.get(best_outcome, {})
+    best_edge = best_info.get("prop_edge", 0.0)
+    best_shin_edge = best_info.get("shin_edge", 0.0)
+    ev_pct = best_info.get("ev_pct", 0.0)
+    offered = best_info.get("odds", 0.0)
+    best_model_prob = best_info.get("prob", 0.0)
+    best_market_implied = best_info.get("market_implied_pct", 0.0)
+
+    tier = _tier_for_edge(best_shin_edge if ev_pct > 0 else 0.0, confidence_raw, data_grade=data_grade)
+    if ev_pct <= 0 or best_shin_edge <= 0:
+        tier = "NO_BET"
+
+    stake_res = canonical_stake(tier, max(best_shin_edge / 100.0, 0.0), offered)
+    stake_pct = stake_res.get("stake_pct", 0.0)
+
+    fair_odds = (1.0 / best_model_prob) if best_model_prob > 0 else 0.0
+    market_fair_odds = (100.0 / best_market_implied) if best_market_implied > 0 else 0.0
+
+    risk_score = max(0, 100 - confidence_raw - max(best_shin_edge, 0) * 2)
+    if (home_form.matches_played + away_form.matches_played) < 10:
+        risk_score = min(100, risk_score + 20)
+    if ensemble and ensemble.agreement_score < 0.6:
+        risk_score = min(100, risk_score + 15)
+    risk_label = "Low" if risk_score < 35 else ("Medium" if risk_score < 65 else "High")
+
+    implied_probs_list = [implied_probability(o) for o in (odds_h, odds_d, odds_a)] if has_odds else []
+    fair_probs_list = devig_shin([odds_h, odds_d, odds_a]) if has_odds else []
+    efficiency_class = classify_efficiency(best_shin_edge / 100.0) if best_outcome != "none" else "N/A"
+
+    market_assessments_data = build_market_assessments(
+        model.home_win_prob, model.draw_prob, model.away_win_prob,
+        odds_h, odds_d, odds_a
+    ) if has_odds else []
+
+    conservative_stake_obj = (
+        suggest_stake(best_model_prob, offered, best_outcome, confidence_raw / 100.0)
+        if has_odds and offered > 1.0 and best_model_prob > 0 and tier != "NO_BET"
+        else None
     )
-    if data_grade_checklist:
-        data_grade = data_grade_checklist
 
     stake_recs_data = build_stake_recommendations(
         model.home_win_prob, model.draw_prob, model.away_win_prob,
-        odds_h if has_odds else 2.0, odds_d if has_odds else 3.2, odds_a if has_odds else 3.5,
+        odds_h, odds_d, odds_a,
         confidence="high" if confidence_raw >= 60 else "medium",
         data_grade=data_grade,
         model_disagreement_pts=(1.0 - (ensemble.agreement_score if ensemble else 0.5)) * 100
@@ -603,8 +864,8 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
 
     reasons_for = []
     reasons_against = []
-    if best_edge > 5:
-        reasons_for.append(f"Strong model-market edge: +{best_edge:.1f} pts")
+    if best_shin_edge > 3 and ev_pct > 0:
+        reasons_for.append(f"Positive Shin-adjusted edge: +{best_shin_edge:.1f} pts (EV {ev_pct:+.1f}%)")
     if ensemble and ensemble.agreement_score > 0.75:
         reasons_for.append(f"Estimators agree (score {ensemble.agreement_score:.2f})")
     if home_intel.get("elo") and away_intel.get("elo"):
@@ -614,11 +875,11 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         elif best_outcome == "away" and diff < -50:
             reasons_for.append(f"ELO advantage away: +{abs(diff):.0f} pts")
     if confidence_raw >= 60:
-        reasons_for.append(f"Good sample size, confidence {confidence_raw}")
+        reasons_for.append(f"Solid sample size, confidence {confidence_raw}/100")
     if h2h_summary.get("available") and h2h_summary.get("matches", 0) >= 3:
         reasons_for.append(f"H2H history: {h2h_summary.get('matches')} matches")
-    if best_edge == 0 or best_edge < 1:
-        reasons_against.append("No meaningful edge detected")
+    if ev_pct <= 0 or best_shin_edge <= 0:
+        reasons_against.append("No positive +EV edge after Shin de-vigging")
     if market_comp and market_comp.get("bookmaker_overround_pct", 0) > 8:
         reasons_against.append(f"High bookmaker margin: {market_comp['bookmaker_overround_pct']:.1f}%")
     if risk_score > 65:
@@ -631,13 +892,30 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         "away_momentum": momentum_away,
     }, ConfidenceTier[tier], best_outcome.capitalize() + " Win" if best_outcome != "none" else "")
 
+    multi_market_ev = evaluate_all_markets(
+        model.expected_home_goals,
+        model.expected_away_goals,
+        markets_odds,
+        confidence_score=confidence_raw,
+        data_grade=data_grade,
+    ) if markets_odds else []
+    best_multi_pick = next((m for m in multi_market_ev if m.get("ev_pct", 0) > 0), None)
+
+    ctx_notes = ctx_adj.get("notes")
+    for ctx_note in (ctx_notes if isinstance(ctx_notes, list) else []):
+        reasons_for.append(ctx_note)
+
     result = {
         "match_label": f"{home_form.team_name} vs {away_form.team_name}",
         "home_team": home_form.team_name,
         "away_team": away_form.team_name,
         "start_time": "",
-        "competition_name": league_slug,
+        "competition_name": resolved_league,
         "category": "",
+        "home_odd": odds_h if odds_h > 1.0 else None,
+        "draw_odd": odds_d if odds_d > 1.0 else None,
+        "away_odd": odds_a if odds_a > 1.0 else None,
+        "offered_odds": offered if offered > 1.0 else None,
         "venue": home_intel.get("stadium"),
         "manager_home": home_intel.get("manager"),
         "manager_away": away_intel.get("manager"),
@@ -668,15 +946,17 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         "away_over_1_5": round(multi.get("away_over_1_5", 0) * 100, 1),
         "best_outcome": best_outcome,
         "edge_pct": round(best_edge, 1),
+        "shin_edge_pct": round(best_shin_edge, 1),
         "ev_pct": round(ev_pct, 1),
         "fair_odds_best": round(fair_odds, 2),
+        "market_fair_odds_best": round(market_fair_odds, 2),
         "confidence_tier": tier,
         "confidence_score": confidence_raw,
         "risk_score": round(risk_score, 0),
         "risk_label": risk_label,
         "stake_suggestion_pct": round(stake_pct, 2),
-        "conservative_stake_pct": round(conservative_stake_obj.capped_fraction * 100, 2),
-        "conservative_stake_note": conservative_stake_obj.note,
+        "conservative_stake_pct": round(conservative_stake_obj.capped_fraction * 100, 2) if conservative_stake_obj else 0.0,
+        "conservative_stake_note": conservative_stake_obj.note if conservative_stake_obj else "No qualifying +EV bet.",
         "market_efficiency": efficiency_class,
         "market_assessments": market_assessments_data,
         "stake_recommendations": stake_recs_data,
@@ -685,6 +965,7 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         "implied_probs_list": implied_probs_list,
         "fair_probs_list": fair_probs_list,
         "data_grade": data_grade,
+        "data_available": True,
         "market_overround_pct": market_comp.get("bookmaker_overround_pct") if market_comp else None,
         "model_prob_best": round(best_model_prob * 100, 1) if best_outcome != "none" else None,
         "market_implied_best": round(best_market_implied, 1) if best_outcome != "none" else None,
@@ -700,13 +981,25 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         "sample_size_away": away_form.matches_played,
         "reasons_for": reasons_for,
         "reasons_against": reasons_against,
-        "elo_available": home_intel.get("elo") is not None,
+        "elo_available": row_for_evidence["elo_available"],
         "xg_available": True,
         "lineups_confirmed": False,
         "injuries_verified": False,
-        "conflicting_sources": ensemble.agreement_score < 0.6 if ensemble else False,
+        "conflicting_sources": row_for_evidence["conflicting_sources"],
         "model_agreement_score": ensemble.agreement_score if ensemble else 0.5,
-        "estimators_used": ["scipy_mle", "statsmodels_glm", "sklearn_poisson", "elo_prior"],
+        "estimators_used": [e["Model"] for e in estimator_breakdown],
+        "estimator_breakdown": estimator_breakdown,
+        "multi_market_ev": multi_market_ev,
+        "best_multi_market_pick": best_multi_pick,
+        "xg_profile_home": intel_bundle.xg_home if intel_bundle else {"available": False},
+        "xg_profile_away": intel_bundle.xg_away if intel_bundle else {"available": False},
+        "shots_home": intel_bundle.shots_home if intel_bundle else {"available": False},
+        "shots_away": intel_bundle.shots_away if intel_bundle else {"available": False},
+        "weather": intel_bundle.weather if intel_bundle else {"available": False},
+        "news_home": intel_bundle.news_home if intel_bundle else {},
+        "news_away": intel_bundle.news_away if intel_bundle else {},
+        "context_adjustments": ctx_adj,
+        "source_telemetry": intel_bundle.source_telemetry if intel_bundle else {},
     }
 
     card = PredictionCard(
@@ -715,9 +1008,9 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
         competition=result.get("competition_name", ""),
         recommended_bet=result.get("best_outcome", ""),
         confidence_tier=result.get("confidence_tier", "NO_BET"),
-        model_probability=result.get("model_prob_best", 0) / 100 if result.get("model_prob_best") else 0,
-        market_implied_probability=result.get("market_implied_best", 0) / 100 if result.get("market_implied_best") else 0,
-        edge_pct=result.get("edge_pct", 0),
+        model_probability=float(result.get("model_prob_best") or 0) / 100,
+        market_implied_probability=float(result.get("market_implied_best") or 0) / 100,
+        edge_pct=result.get("shin_edge_pct", 0),
         stake_suggestion_pct=result.get("stake_suggestion_pct", 0),
         signals={
             "home_momentum": momentum_home,
@@ -734,38 +1027,43 @@ def _build_match_model(home_name: str, away_name: str, odds_h: float = 0, odds_d
             model=model,
             agreement_score=ensemble.agreement_score if ensemble else 1.0,
         )
-    except Exception:
-        pass
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("prediction_ledger", ex)
 
     try:
         v2 = PredictionPipelineV2()
         v2_result = v2.predict(
-            home_form, away_form, league_slug=league_slug,
+            home_form, away_form, league_slug=resolved_league,
             match_date=result.get("start_time", ""),
             odds_home=odds_h, odds_draw=odds_d, odds_away=odds_a,
             match_id=fixture.get("match_id", "") if fixture else "",
         )
         if v2_result:
             card.model_data = {**card.model_data, "pipeline_v2": v2_result}
-    except Exception:
-        pass
+    except Exception as ex:
+        SOURCE_STATUS.record_failure("pipeline_v2", ex)
 
     result["prediction_card_object"] = card.__dict__
     return result
 
 
-def _scan_fixture_worker(fixture: dict) -> Optional[dict]:
+def _scan_fixture_worker(fixture: dict, decay: float = 0.92,
+                         shrinkage_k: float = 6.0, home_advantage: float = 1.0) -> Optional[dict]:
     try:
         oh = _safe_float(fixture.get("home_odd"))
         od = _safe_float(fixture.get("draw_odd"))
         oa = _safe_float(fixture.get("away_odd"))
-        rec = _build_match_model(fixture["home_team"], fixture["away_team"], oh, od, oa, fixture=fixture)
+        rec = _build_match_model(
+            fixture["home_team"], fixture["away_team"], oh, od, oa,
+            decay=decay, shrinkage_k=shrinkage_k, home_advantage=home_advantage,
+            fixture=fixture,
+        )
         for k in ("start_time", "competition_name", "category", "match_id",
                   "home_odd", "draw_odd", "away_odd"):
             rec[k] = fixture.get(k, rec.get(k, ""))
         return rec
-    except Exception:
-        return None
+    except Exception as ex:
+        return {"_error": f"{fixture.get('home_team', '?')} vs {fixture.get('away_team', '?')}: {str(ex)[:120]}"}
 
 
 # ---------------------------------------------------------------------------
@@ -807,8 +1105,11 @@ def _format_winning_team(row: dict) -> str:
 
 def _format_suggested_bet(row: dict) -> str:
     best_outcome = str(row.get("best_outcome", "none")).lower()
-    tier = str(row.get("confidence_tier", "LEAN")).upper()
+    tier = str(row.get("confidence_tier", "NO_BET")).upper()
     badge = _tier_badge(tier)
+    if tier == "NO_BET" or best_outcome == "none":
+        return f"⛔ <b>SKIP / NO BET</b> &nbsp; {badge}"
+
     home_team = row.get("home_team", "Home")
     away_team = row.get("away_team", "Away")
 
@@ -823,20 +1124,21 @@ def _format_suggested_bet(row: dict) -> str:
     elif "btts" in best_outcome:
         bet_desc = "Both Teams To Score"
     else:
-        bet_desc = f"{home_team} Double Chance (1X)"
+        bet_desc = "No Qualifying Edge"
 
     return f"🎯 <b>{bet_desc}</b> &nbsp; {badge}"
 
 
 def _format_best_odds(row: dict) -> str:
+    best_outcome = str(row.get("best_outcome", "none")).lower()
     best = row.get("best_available_odds") or {}
-    best_h = best.get("home") or {}
-    if isinstance(best_h, dict) and best_h.get("odd"):
-        return f"<b>{best_h.get('odd')}</b> <small>({best_h.get('site', 'JSON Link')})</small>"
+    best_side = best.get(best_outcome) or best.get("home") or {}
+    if isinstance(best_side, dict) and best_side.get("odd"):
+        return f"<b>{best_side.get('odd')}</b> <small>({best_side.get('site', 'Feed')})</small>"
 
-    ho = row.get("home_odd") or row.get("offered_odds")
-    if ho and float(ho) > 1.0:
-        return f"<b>{ho}</b>"
+    odd = _outcome_odds(row)
+    if odd > 1.0:
+        return f"<b>{odd:.2f}</b>"
     return "N/A"
 
 
@@ -847,37 +1149,30 @@ def _render_top_value_bets_table(df: pd.DataFrame):
 
     table_df = df.copy()
     table_df["Tier"] = table_df["confidence_tier"].apply(_tier_badge)
-    table_df["Edge"] = table_df["edge_pct"].apply(lambda x: f'+{x:.1f}%' if x > 0 else f'{x:.1f}%')
-    table_df["EV"] = table_df["ev_pct"].apply(lambda x: f'+{x:.1f}%' if x > 0 else f'{x:.1f}%')
-    table_df["Stake"] = table_df["stake_suggestion_pct"].apply(lambda x: f'{x:.2f}%')
-    table_df["Grade"] = table_df["data_grade"]
-    table_df["Risk"] = table_df["risk_label"]
-    table_df["xG"] = table_df.apply(lambda r: f'{r["expected_home_goals"]:.2f}-{r["expected_away_goals"]:.2f}', axis=1)
-    table_df["Possible Winning Team"] = table_df.apply(lambda r: _format_winning_team(r.to_dict()), axis=1)
-    table_df["Suggested Bet to Place"] = table_df.apply(lambda r: _format_suggested_bet(r.to_dict()), axis=1)
-    table_df["Best Scraped Odds"] = table_df.apply(lambda r: _format_best_odds(r.to_dict()), axis=1)
-    table_df["Winning Prob %"] = table_df.apply(lambda r: f'{max(r.get("home_win_prob", 0), r.get("away_win_prob", 0), r.get("draw_prob", 0)):.1f}%', axis=1)
-    table_df["EV %"] = table_df["ev_pct"].apply(lambda x: f'+{x:.1f}%' if x > 0 else f'{x:.1f}%')
-    table_df["Suggested Stake"] = table_df["stake_suggestion_pct"].apply(lambda x: f'{x:.2f}% Bankroll')
+    table_df["Backed Odds"] = table_df.apply(lambda r: _format_best_odds(r.to_dict()), axis=1)
+    table_df["Backed Prob %"] = table_df.apply(lambda r: f"{_outcome_prob(r.to_dict()):.1f}%", axis=1)
+    table_df["Fair Odds"] = table_df["fair_odds_best"].apply(lambda x: f"{_safe_float(x):.2f}" if _safe_float(x) > 1.0 else "—")
+    table_df["Shin Edge"] = table_df.apply(
+        lambda r: f"{_safe_float(r.get('shin_edge_pct', r.get('edge_pct', 0))):+.1f}%", axis=1
+    )
+    table_df["EV %"] = table_df["ev_pct"].apply(lambda x: f"{_safe_float(x):+.1f}%")
+    table_df["Kelly Stake"] = table_df["stake_suggestion_pct"].apply(lambda x: f"{_safe_float(x):.2f}%")
+    table_df["xG"] = table_df.apply(lambda r: f"{_safe_float(r.get('expected_home_goals')):.2f}–{_safe_float(r.get('expected_away_goals')):.2f}", axis=1)
+    table_df["Possible Winner"] = table_df.apply(lambda r: _format_winning_team(r.to_dict()), axis=1)
+    table_df["Suggested Bet"] = table_df.apply(lambda r: _format_suggested_bet(r.to_dict()), axis=1)
 
     columns = [
-        "match_label", "start_time", "competition_name", "best_outcome",
-        "home_win_prob", "fair_odds_best", "home_odd", "Edge", "EV",
-        "confidence_score", "risk_score", "Grade", "Tier", "Stake", "data_grade",
-        "match_label", "competition_name", "Possible Winning Team",
-        "Winning Prob %", "Best Scraped Odds", "Suggested Bet to Place",
-        "EV %", "Suggested Stake", 
+        "match_label", "start_time", "competition_name", "Suggested Bet",
+        "Possible Winner", "xG", "Backed Prob %", "Fair Odds", "Backed Odds",
+        "Shin Edge", "EV %", "Kelly Stake", "confidence_score", "data_grade", "risk_label",
     ]
     rename_map = {
-        "match_label": "Match / Fixture",
-        "start_time": "Start Time",
-        "competition_name": "Competition",
-        "best_outcome": "Predicted Winner",
-        "home_win_prob": "Model Prob %",
-        "fair_odds_best": "Fair Odds",
-        "home_odd": "Bookmaker Odds",
-        "confidence_score": "Confidence",
-        "risk_score": "Risk Score",
+        "match_label": "Match",
+        "start_time": "Kickoff",
+        "competition_name": "League",
+        "confidence_score": "Conf",
+        "data_grade": "Grade",
+        "risk_label": "Risk",
     }
 
     present = [c for c in columns if c in table_df.columns]
@@ -896,9 +1191,28 @@ def _render_match_detail(row: dict):
     st.markdown("---")
     st.subheader(f"{row['home_team']} vs {row['away_team']}")
     st.caption(f"**Competition:** {row.get('competition_name', 'N/A')} | **Grade:** {row.get('data_grade', 'N/A')} | "
-               f"**Data Quality:** {row.get('data_grade', 'N/A')}")
+               f"**Samples:** {row.get('sample_size_home', 0)}H / {row.get('sample_size_away', 0)}A")
 
-    tier = row.get("confidence_tier", "N/A")
+    pdf_key = f"pdf_bytes_{row.get('match_label', row.get('home_team', 'h'))}_{row.get('away_team', 'a')}"
+    if pdf_key not in st.session_state:
+        try:
+            st.session_state[pdf_key] = build_pdf(row)
+        except Exception:
+            st.session_state[pdf_key] = None
+    pdf_bytes = st.session_state.get(pdf_key)
+    if pdf_bytes:
+        st.download_button(
+            "📄 Download PDF Report",
+            data=pdf_bytes,
+            file_name=f"predictbet_report_{row.get('match_label', 'match').replace(' ', '_').lower()}.pdf",
+            mime="application/pdf",
+            key=f"btn_pdf_{pdf_key}",
+            help="Generate and download a single-match PDF prediction report.",
+        )
+    st.markdown("")
+
+    if not row.get("data_available", True) or row.get("data_grade") == "F":
+        st.error("⛔ **Insufficient Verified Match Data — NO BET.** " + (row.get("scouting_narrative") or ""))
     c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
     with c1:
         st.metric("xG Home", f"{row['expected_home_goals']:.2f}")
@@ -986,30 +1300,43 @@ def _render_match_detail(row: dict):
         st.write(f"**Most Likely Score:** {row.get('most_likely_score', 'N/A')}")
 
         try:
-            exp_h = row.get("expected_home_goals", 1.5)
-            exp_a = row.get("expected_away_goals", 1.5)
-            max_goals = 6
-            z = []
-            for hg in range(max_goals + 1):
-                row_probs = []
-                for ag in range(max_goals + 1):
-                    p = poisson_pmf(hg, exp_h) * poisson_pmf(ag, exp_a)
-                    row_probs.append(p)
-                z.append(row_probs)
-            fig_hm = go.Figure(data=go.Heatmap(
-                z=z,
-                x=[str(g) for g in range(max_goals + 1)],
-                y=[str(g) for g in range(max_goals + 1)],
-                colorscale="Viridis",
-                colorbar={"title": "Probability"},
-                hoverongaps=False,
-            ))
-            fig_hm.update_layout(
-                title="Goal Probability Heatmap",
-                xaxis_title="Away Goals",
-                yaxis_title="Home Goals",
-            )
-            st.plotly_chart(fig_hm, use_container_width=True)
+            exp_h = _safe_float(row.get("expected_home_goals"))
+            exp_a = _safe_float(row.get("expected_away_goals"))
+            if exp_h > 0 and exp_a > 0:
+                max_goals = 6
+                z = []
+                total_mass = 0.0
+                for hg in range(max_goals + 1):
+                    row_probs = []
+                    for ag in range(max_goals + 1):
+                        tau = dixon_coles_tau(hg, ag, exp_h, exp_a, -0.15)
+                        p = poisson_pmf(hg, exp_h) * poisson_pmf(ag, exp_a) * tau
+                        row_probs.append(p)
+                        total_mass += p
+                    z.append(row_probs)
+                if total_mass > 0:
+                    z = [[round((p / total_mass) * 100, 2) for p in r] for r in z]
+                fig_hm = go.Figure(data=go.Heatmap(
+                    z=z,
+                    x=[str(g) for g in range(max_goals + 1)],
+                    y=[str(g) for g in range(max_goals + 1)],
+                    colorscale="Viridis",
+                    colorbar={"title": "Prob (%)"},
+                    hovertemplate="Home %{y} - Away %{x}: %{z:.2f}%<extra></extra>",
+                ))
+                fig_hm.update_layout(
+                    title="Dixon-Coles Scoreline Probability Heatmap (%)",
+                    xaxis_title="Away Goals",
+                    yaxis_title="Home Goals",
+                )
+                st.plotly_chart(fig_hm, use_container_width=True)
+
+                mc_sim = monte_carlo_simulation(exp_h, exp_a, n_sims=10_000, seed=42)
+                st.caption(
+                    f"10,000-Trial Monte Carlo Check — Home: {mc_sim['home_win']*100:.1f}% | "
+                    f"Draw: {mc_sim['draw']*100:.1f}% | Away: {mc_sim['away_win']*100:.1f}% | "
+                    f"Over 2.5: {mc_sim['over_2_5']*100:.1f}% | BTTS: {mc_sim['btts_yes']*100:.1f}%"
+                )
         except Exception:
             st.caption("Heatmap unavailable.")
 
@@ -1024,20 +1351,55 @@ def _render_match_detail(row: dict):
 
             comp_rows = [
                 {"Outcome": "Home Win", "Model %": f"{mc['home']['model_prob_pct']:.1f}%",
-                 "Market Fair %": f"{mc['home']['market_implied_pct']:.1f}%",
-                 "Edge (pts)": f"{mc['home']['edge_pct_points']:+.1f}",
+                 "Fair Odds": f"{100.0 / mc['home']['model_prob_pct']:.2f}" if mc['home']['model_prob_pct'] > 0 else "—",
+                 "Shin Fair %": f"{mc['home'].get('shin_implied_pct', mc['home']['market_implied_pct']):.1f}%",
+                 "Shin Edge (pts)": f"{mc['home'].get('shin_edge_pct_points', mc['home']['edge_pct_points']):+.1f}",
                  "EV %": f"{_safe_ev(mc['home']['model_prob_pct'], row.get('home_odd', 0)):+.1f}%"},
                 {"Outcome": "Draw", "Model %": f"{mc['draw']['model_prob_pct']:.1f}%",
-                 "Market Fair %": f"{mc['draw']['market_implied_pct']:.1f}%",
-                 "Edge (pts)": f"{mc['draw']['edge_pct_points']:+.1f}",
+                 "Fair Odds": f"{100.0 / mc['draw']['model_prob_pct']:.2f}" if mc['draw']['model_prob_pct'] > 0 else "—",
+                 "Shin Fair %": f"{mc['draw'].get('shin_implied_pct', mc['draw']['market_implied_pct']):.1f}%",
+                 "Shin Edge (pts)": f"{mc['draw'].get('shin_edge_pct_points', mc['draw']['edge_pct_points']):+.1f}",
                  "EV %": f"{_safe_ev(mc['draw']['model_prob_pct'], row.get('draw_odd', 0)):+.1f}%"},
                 {"Outcome": "Away Win", "Model %": f"{mc['away']['model_prob_pct']:.1f}%",
-                 "Market Fair %": f"{mc['away']['market_implied_pct']:.1f}%",
-                 "Edge (pts)": f"{mc['away']['edge_pct_points']:+.1f}",
+                 "Fair Odds": f"{100.0 / mc['away']['model_prob_pct']:.2f}" if mc['away']['model_prob_pct'] > 0 else "—",
+                 "Shin Fair %": f"{mc['away'].get('shin_implied_pct', mc['away']['market_implied_pct']):.1f}%",
+                 "Shin Edge (pts)": f"{mc['away'].get('shin_edge_pct_points', mc['away']['edge_pct_points']):+.1f}",
                  "EV %": f"{_safe_ev(mc['away']['model_prob_pct'], row.get('away_odd', 0)):+.1f}%"},
             ]
             st.table(pd.DataFrame(comp_rows))
             st.caption(f"Bookmaker Overround: {mc.get('bookmaker_overround_pct', 'N/A')}% — {mc.get('note', '')}")
+
+            st.markdown("**What-If Odds & Kelly Sensitivity Simulator**")
+            best_p = _outcome_prob(row) / 100.0
+            default_odd = max(1.05, _outcome_odds(row) or 2.0)
+            if best_p > 0:
+                sim_c1, sim_c2, sim_c3 = st.columns(3)
+                with sim_c1:
+                    sim_odds = st.slider(
+                        "Simulated Decimal Odds",
+                        1.05, 10.0, min(10.0, float(default_odd)), 0.05,
+                        key=f"whatif_odds_{row.get('match_label', 'm')}",
+                    )
+                with sim_c2:
+                    sim_kelly_mult = st.slider(
+                        "Kelly Fraction Multiplier",
+                        0.1, 1.0, 0.25, 0.05,
+                        key=f"whatif_k_{row.get('match_label', 'm')}",
+                    )
+                with sim_c3:
+                    sim_bankroll = st.number_input(
+                        "Bankroll", min_value=10.0, value=1000.0, step=50.0,
+                        key=f"whatif_br_{row.get('match_label', 'm')}",
+                    )
+                sim_ev = expected_value(best_p, sim_odds) * 100.0
+                break_even = 1.0 / best_p
+                raw_k = max(0.0, (best_p * sim_odds - 1.0) / (sim_odds - 1.0)) if sim_odds > 1.0 else 0.0
+                applied_k = min(0.10, raw_k * sim_kelly_mult)
+                st.info(
+                    f"Break-Even Odds: **{break_even:.2f}** | "
+                    f"Simulated EV: **{sim_ev:+.1f}%** | "
+                    f"Recommended Stake: **{applied_k*100:.2f}%** (${sim_bankroll * applied_k:.2f})"
+                )
         else:
             st.info("No market odds available — enter odds to compare.")
 
@@ -1058,6 +1420,52 @@ def _render_match_detail(row: dict):
             {"Metric": "Squad Value", "Home": row.get("squad_value_home") or "N/A", "Away": row.get("squad_value_away") or "N/A", "Edge": "—"},
         ]
         st.dataframe(pd.DataFrame(comparison_rows), use_container_width=True, hide_index=True)
+
+        # Multi-source xG, Shots, Weather & News Intelligence Panel
+        xg_h = row.get("xg_profile_home") or {}
+        xg_a = row.get("xg_profile_away") or {}
+        sh_h = row.get("shots_home") or {}
+        sh_a = row.get("shots_away") or {}
+        wx = row.get("weather") or {}
+        nh = row.get("news_home") or {}
+        na = row.get("news_away") or {}
+
+        if any(x.get("available") for x in (xg_h, xg_a, sh_h, sh_a, wx)) or nh.get("injury_alerts") or na.get("injury_alerts"):
+            st.markdown("**Aggressive Multi-Source Intelligence (xG · Shots · Weather · News)**")
+            ic1, ic2, ic3 = st.columns(3)
+            with ic1:
+                if xg_h.get("available") or xg_a.get("available"):
+                    st.write("**Understat xG / xPTS**")
+                    if xg_h.get("available"):
+                        st.caption(f"{row['home_team']}: xG {xg_h.get('avg_xg_for')} / xGA {xg_h.get('avg_xg_against')} | xPTS {xg_h.get('avg_xpts')} ({xg_h.get('regression_flag')})")
+                    if xg_a.get("available"):
+                        st.caption(f"{row['away_team']}: xG {xg_a.get('avg_xg_for')} / xGA {xg_a.get('avg_xg_against')} | xPTS {xg_a.get('avg_xpts')} ({xg_a.get('regression_flag')})")
+                elif sh_h.get("available") or sh_a.get("available"):
+                    st.write("**Shot & Dominance Metrics**")
+                    if sh_h.get("available"):
+                        st.caption(f"{row['home_team']}: {sh_h.get('avg_shots_for')} sh ({sh_h.get('avg_sot_for')} SOT) | SOT share {sh_h.get('sot_share_pct')}%")
+                    if sh_a.get("available"):
+                        st.caption(f"{row['away_team']}: {sh_a.get('avg_shots_for')} sh ({sh_a.get('avg_sot_for')} SOT) | SOT share {sh_a.get('sot_share_pct')}%")
+            with ic2:
+                if wx.get("available"):
+                    st.write("**Live Stadium Weather (Open-Meteo)**")
+                    st.caption(f"{wx.get('location')}: {wx.get('temperature_c')}°C | Wind {wx.get('wind_kmh')} km/h | Rain {wx.get('rain_mm')} mm | {wx.get('pitch_impact')}")
+            with ic3:
+                st.write("**News & Injury Risk**")
+                st.caption(f"{row['home_team']}: {nh.get('risk_level', 'LOW')} ({nh.get('headlines_count', 0)} hits) | {row['away_team']}: {na.get('risk_level', 'LOW')} ({na.get('headlines_count', 0)} hits)")
+                for al in (nh.get("injury_alerts", []) + na.get("injury_alerts", []))[:4]:
+                    st.caption(f"• [{al.get('severity')}] {al.get('title')}")
+
+        mm_ev = row.get("multi_market_ev") or []
+        if mm_ev:
+            st.markdown("**Full Multi-Market EV Scanner (1X2 · DC · O/U · BTTS · DNB)**")
+            st.dataframe(pd.DataFrame(mm_ev), use_container_width=True, hide_index=True)
+
+        telem = row.get("source_telemetry") or {}
+        if telem:
+            with st.expander("Scraper Source Telemetry"):
+                st.dataframe(pd.DataFrame([{"Source": k, **v} for k, v in telem.items()]), use_container_width=True, hide_index=True)
+
         if row.get("h2h_available") and row.get("h2h_matches"):
             st.write("**Recent Head-to-Head**")
             h2h_df = pd.DataFrame(row["h2h_matches"])
@@ -1088,13 +1496,13 @@ def _render_match_detail(row: dict):
 
     with tab_models:
         st.write("**Ensemble Estimators**")
-        model_dict = row.get("model", {})
-        model_rows = [
-            {"Model": "Poisson GLM (scipy MLE)", "xG Home": f"{model_dict.get('expected_home_goals',0):.2f}", "xG Away": f"{model_dict.get('expected_away_goals',0):.2f}"},
-            {"Model": "statsmodels GLM", "xG Home": "—", "xG Away": "—"},
-            {"Model": "sklearn Poisson", "xG Home": "—", "xG Away": "—"},
-            {"Model": f"Ensemble (agreement {row.get('model_agreement_score',0):.2f})", "xG Home": f"{row.get('expected_home_goals',0):.2f}", "xG Away": f"{row.get('expected_away_goals',0):.2f}"},
-        ]
+        model_rows = row.get("estimator_breakdown") or []
+        if not model_rows:
+            model_dict = row.get("model", {})
+            model_rows = [
+                {"Model": "Poisson GLM (scipy MLE)", "xG Home": f"{model_dict.get('expected_home_goals',0):.2f}", "xG Away": f"{model_dict.get('expected_away_goals',0):.2f}"},
+                {"Model": f"Ensemble (agreement {row.get('model_agreement_score',0):.2f})", "xG Home": f"{row.get('expected_home_goals',0):.2f}", "xG Away": f"{row.get('expected_away_goals',0):.2f}"},
+            ]
         st.dataframe(pd.DataFrame(model_rows), use_container_width=True, hide_index=True)
         mc = row.get("market_comparison")
         if mc:
@@ -1271,12 +1679,80 @@ def render_value_bets_dashboard():
         df = df.sort_values(by="ev_pct", ascending=False)
         _render_top_value_bets_table(df)
 
+        actionable = [
+            r for r in df.to_dict("records")
+            if r.get("confidence_tier") in ("LOCK", "STRONG", "VALUE")
+            and _outcome_odds(r) > 1.0
+            and _outcome_prob(r) > 0
+            and _safe_float(r.get("stake_suggestion_pct")) > 0
+        ]
+        if actionable:
+            with st.expander("Portfolio Simultaneous Kelly & Monte Carlo Simulation (5,000 trials)", expanded=True):
+                raw_stakes = [_safe_float(r.get("stake_suggestion_pct")) / 100.0 for r in actionable]
+                max_exp = st.slider("Max Simultaneous Exposure (% Bankroll)", 5, 50, 25, 5, key="dash_max_exp") / 100.0
+                scaled_stakes = kelly_simultaneous_scale(raw_stakes, max_total_exposure=max_exp)
+                sim_bets = [
+                    {
+                        "prob": _outcome_prob(r) / 100.0,
+                        "odds": _outcome_odds(r),
+                        "stake_fraction": sf,
+                    }
+                    for r, sf in zip(actionable, scaled_stakes)
+                ]
+                sim = simulate_bankroll_paths(sim_bets, starting_bankroll=1000.0, n_sims=5000, seed=42)
+                sc1, sc2, sc3, sc4, sc5 = st.columns(5)
+                with sc1:
+                    st.metric("Active Picks", sim["n_bets"], delta=f"Exposure {sum(scaled_stakes)*100:.1f}%")
+                with sc2:
+                    st.metric("Expected Bankroll", f"${sim['mean_ending_bankroll']:.2f}", delta=f"{sim['expected_roi_pct']:+.1f}% ROI")
+                with sc3:
+                    st.metric("Median (P50)", f"${sim['median_ending_bankroll']:.2f}")
+                with sc4:
+                    st.metric("Prob of Profit", f"{sim['prob_profit_pct']:.1f}%")
+                with sc5:
+                    st.metric("20% Drawdown Risk", f"{sim['prob_drawdown_20pct']:.1f}%", delta=f"Sharpe {sim['sharpe_ratio']:.2f}")
+
+                bands = sim.get("percentile_bands") or {}
+                if bands:
+                    steps_x = list(range(len(bands["p50"])))
+                    fig_mc = go.Figure()
+                    fig_mc.add_trace(go.Scatter(x=steps_x, y=bands["p95"], mode="lines", line={"width": 0}, showlegend=False))
+                    fig_mc.add_trace(go.Scatter(x=steps_x, y=bands["p5"], mode="lines", line={"width": 0}, fill="tonexty", fillcolor="rgba(0,229,255,0.12)", name="5th–95th %ile"))
+                    fig_mc.add_trace(go.Scatter(x=steps_x, y=bands["p50"], mode="lines+markers", line={"color": "#00E5FF", "width": 2.5}, name="Median Bankroll"))
+                    fig_mc.add_hline(y=1000.0, line_dash="dash", line_color="gray")
+                    fig_mc.update_layout(title="Simulated Bankroll Paths ($1,000 Base)", xaxis_title="Bet Sequence", yaxis_title="Bankroll ($)")
+                    st.plotly_chart(fig_mc, use_container_width=True)
+
+                # Optimal Parlay / Accumulator Optimizer
+                parlay_legs = [
+                    {
+                        "match_label": r["match_label"],
+                        "selection": f"{r['best_outcome'].upper()} ({r['home_team']} vs {r['away_team']})",
+                        "model_prob": _outcome_prob(r) / 100.0,
+                        "offered_odds": _outcome_odds(r),
+                        "ev_pct": _safe_float(r.get("ev_pct")),
+                    }
+                    for r in actionable
+                ]
+                parlay = build_optimal_parlay(parlay_legs, max_legs=4)
+                if parlay.get("available"):
+                    st.markdown("**Optimal Independent +EV Parlay (Quarter-Kelly)**")
+                    pc1, pc2, pc3, pc4 = st.columns(4)
+                    with pc1:
+                        st.metric("Legs", parlay["n_legs"])
+                    with pc2:
+                        st.metric("Combined Odds", f"{parlay['combined_odds']:.2f}", delta=f"Fair {parlay['fair_combined_odds']:.2f}")
+                    with pc3:
+                        st.metric("Parlay Prob", f"{parlay['combined_prob_pct']:.1f}%")
+                    with pc4:
+                        st.metric("Parlay EV", f"{parlay['parlay_ev_pct']:+.1f}%", delta=f"Stake {parlay['recommended_stake_pct']:.2f}%")
+                    st.dataframe(pd.DataFrame(parlay["legs"]), use_container_width=True, hide_index=True)
+
         with st.expander("Download Full Analysis"):
             csv = df.to_csv(index=False).encode("utf-8")
             st.download_button("Download CSV", data=csv, file_name="value_bets.csv", mime="text/csv")
-            if st.button("Export Session JSON"):
-                json_data = json.dumps(preds, default=str, indent=2).encode("utf-8")
-                st.download_button("Download JSON", data=json_data, file_name="predictions_session.json", mime="application/json")
+            json_data = json.dumps(preds, default=str, indent=2).encode("utf-8")
+            st.download_button("Download JSON", data=json_data, file_name="predictions_session.json", mime="application/json")
 
         if not df.empty:
             selected = st.selectbox("Select match for deep analysis", options=df["match_label"].tolist(), index=0, key="val_select")
@@ -1313,15 +1789,16 @@ def render_match_analyzer():
                         oh = _safe_float(selected_pred.get("home_odd", 0))
                         od = _safe_float(selected_pred.get("draw_odd", 0))
                         oa = _safe_float(selected_pred.get("away_odd", 0))
-                        rec = _build_match_model(selected_pred["home_team"], selected_pred["away_team"], oh, od, oa)
+                        rec = _build_match_model(
+                            selected_pred["home_team"], selected_pred["away_team"], oh, od, oa,
+                            decay=_safe_float(st.session_state.get("default_decay"), 0.92),
+                            shrinkage_k=_safe_float(st.session_state.get("default_shrinkage_k"), 6.0),
+                            home_advantage=_safe_float(st.session_state.get("default_home_adv"), 1.0),
+                        )
                         rec["start_time"] = selected_pred.get("start_time", "")
                         rec["competition_name"] = selected_pred.get("competition_name", "")
                         rec["category"] = selected_pred.get("category", "")
-                        match_label = selected_pred.get("match_label", "")
-                        for i, p in enumerate(st.session_state.predictions):
-                            if p.get("match_label") == match_label:
-                                st.session_state.predictions[i] = rec
-                                break
+                        _upsert_predictions([rec])
                         st.success("Match re-scanned.")
                         st.rerun()
                     except Exception as ex:
@@ -1365,8 +1842,8 @@ def render_match_analyzer():
                 try:
                     rec = _build_match_model(home_name, away_name, odds_h, odds_d, odds_a, decay, shrinkage_k, home_adv)
                     if add_to_feed:
-                        st.session_state.predictions.append(rec)
-                        st.success(f"Model built and added to feed ({len(st.session_state.predictions)} total).")
+                        _upsert_predictions([rec])
+                        st.success(f"Model built and updated in feed ({len(st.session_state.predictions)} total).")
                     else:
                         st.success("Model built.")
                     _render_match_detail(rec)
@@ -1383,7 +1860,7 @@ def render_betika_fixtures():
     st.markdown('<div class="sub-header">Automated ingestion from Betika (betika.com/en-ke) — normalize, filter, one-click analyze</div>',
                 unsafe_allow_html=True)
 
-    tab_up, tab_live = st.tabs(["Today's Fixtures", "Live Matches"])
+    tab_up, tab_live, tab_espn = st.tabs(["Betika Today's Fixtures", "Betika Live Matches", "ESPN Global (20+ Leagues)"])
 
     @st.cache_data(ttl=300)
     def _load_upcoming(_key: str = "upcoming_v1") -> list[dict]:
@@ -1394,6 +1871,10 @@ def render_betika_fixtures():
     def _load_live(_key: str = "live_v1") -> list[dict]:
         betika = BetikaClient()
         return betika.get_live_matches() or []
+
+    @st.cache_data(ttl=180)
+    def _load_espn_global(leagues: tuple[str, ...]) -> list[dict]:
+        return ESPNGlobalScanner().scan_all_leagues(list(leagues))
 
     with tab_up:
         try:
@@ -1480,18 +1961,62 @@ def render_betika_fixtures():
         except Exception as ex:
             st.error(f"Error fetching live matches: {ex}")
 
+    with tab_espn:
+        sel_leagues = st.multiselect(
+            "Leagues to Scrape",
+            options=list(GLOBAL_ESPN_LEAGUES.keys()),
+            default=["eng.1", "esp.1", "ger.1", "ita.1", "fra.1", "uefa.champions"],
+            format_func=lambda k: f"{GLOBAL_ESPN_LEAGUES.get(k, k)} ({k})",
+            key="espn_global_leagues",
+        )
+        if st.button("Scan Global ESPN Leagues", type="primary", key="btn_espn_scan") or sel_leagues:
+            try:
+                espn_fx = _load_espn_global(tuple(sel_leagues))
+                if not espn_fx:
+                    st.info("No ESPN scoreboard fixtures returned for selected leagues right now.")
+                else:
+                    df_e = pd.DataFrame(espn_fx)
+                    cols = [c for c in ["match_id", "home_team", "away_team", "start_time", "competition_name",
+                                        "status_detail", "home_odd", "draw_odd", "away_odd", "venue", "league_slug", "espn_event_id"] if c in df_e.columns]
+                    st.dataframe(df_e[cols], use_container_width=True, hide_index=True)
+                    st.caption(f"Scraped {len(df_e)} global fixtures across {len(sel_leagues)} leagues")
+                    _batch_analyze(df_e, "ESPN_Global")
+            except Exception as ex:
+                st.error(f"ESPN global scan failed: {ex}")
 
-def _analyze_fixture_row(row) -> Optional[dict]:
+
+def _analyze_fixture_row(row, decay: float = 0.92, shrinkage_k: float = 6.0, home_advantage: float = 1.0) -> Optional[dict]:
     try:
-        oh = _safe_float(row.get("home_odd"))
-        od = _safe_float(row.get("draw_odd"))
-        oa = _safe_float(row.get("away_odd"))
-        rec = _build_match_model(row["home_team"], row["away_team"], oh, od, oa)
-        for k in ("start_time", "competition_name", "category", "match_id", "home_odd", "draw_odd", "away_odd"):
-            rec[k] = row.get(k, rec.get(k, ""))
-        return rec
+        fixture = dict(row)
+        return _scan_fixture_worker(fixture, decay=decay, shrinkage_k=shrinkage_k, home_advantage=home_advantage)
     except Exception as ex:
         return {"_error": f"{row['home_team']} vs {row['away_team']}: {str(ex)[:120]}"}
+
+
+def _parallel_scan_df(df: pd.DataFrame, progress_label: str = "Analyzing") -> tuple[list[dict], list[str]]:
+    decay = _safe_float(st.session_state.get("default_decay"), 0.92)
+    shrinkage_k = _safe_float(st.session_state.get("default_shrinkage_k"), 6.0)
+    home_adv = _safe_float(st.session_state.get("default_home_adv"), 1.0)
+    fixtures = df.to_dict("records")
+    total = len(fixtures)
+    progress = st.progress(0.0, text=f"{progress_label} 0/{total}...")
+    results, errors = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        future_map = {
+            pool.submit(_scan_fixture_worker, fx, decay, shrinkage_k, home_adv): fx
+            for fx in fixtures
+        }
+        done_count = 0
+        for fut in concurrent.futures.as_completed(future_map):
+            done_count += 1
+            rec = fut.result()
+            if rec and "_error" not in rec:
+                results.append(rec)
+            elif rec and "_error" in rec:
+                errors.append(rec["_error"])
+            progress.progress(done_count / max(total, 1), text=f"{progress_label} {done_count}/{total}")
+    progress.progress(1.0, text="Done.")
+    return results, errors
 
 
 def _batch_analyze(df: pd.DataFrame, context: str):
@@ -1501,22 +2026,12 @@ def _batch_analyze(df: pd.DataFrame, context: str):
     col_a1, col_a2, col_a3 = st.columns([2, 2, 2])
     with col_a1:
         if st.button(f"Auto-Scan All {context} Fixtures", key=f"btn_{context}_auto", type="primary"):
-            progress = st.progress(0.0, text="Analyzing all fixtures...")
-            results = []
-            errors = []
-            for i, (idx, row) in enumerate(df.iterrows()):
-                rec = _analyze_fixture_row(row)
-                if rec and "_error" not in rec:
-                    results.append(rec)
-                elif rec and "_error" in rec:
-                    errors.append(rec["_error"])
-                progress.progress((i + 1) / len(df), text=f"Processed {i + 1}/{len(df)}")
-            st.session_state.predictions.extend(results)
+            results, errors = _parallel_scan_df(df, f"Scanning {context} fixtures")
+            _upsert_predictions(results)
             if errors:
-                st.warning(f"Added {len(results)} predictions. {len(errors)} failed:\n" + "\n".join(errors[:10]))
+                st.warning(f"Updated {len(results)} predictions. {len(errors)} failed:\n" + "\n".join(errors[:10]))
             else:
-                st.success(f"Added {len(results)} predictions to the feed.")
-            progress.progress(1.0, text="Done.")
+                st.success(f"Updated {len(results)} predictions in the feed.")
     with col_a2:
         st.caption(f"Total fixtures available: {len(df)}")
     with col_a3:
@@ -1525,67 +2040,169 @@ def _batch_analyze(df: pd.DataFrame, context: str):
     options = [f"{r.home_team} vs {r.away_team} — {r.competition_name}" for r in df.itertuples()]
     selected = st.multiselect("Select fixtures to analyze", options=options, key=f"sel_{context}_batch")
     if selected and st.button("Analyze Selected", key=f"btn_{context}_batch", type="primary"):
-        progress = st.progress(0.0, text="Analyzing...")
-        results = []
-        errors = []
-        for i, sel in enumerate(selected):
-            idx = options.index(sel)
-            row = df.iloc[idx]
-            rec = _analyze_fixture_row(row)
-            if rec and "_error" not in rec:
-                results.append(rec)
-            elif rec and "_error" in rec:
-                errors.append(rec["_error"])
-            progress.progress((i + 1) / len(selected), text=f"Processed {i + 1}/{len(selected)}")
-        st.session_state.predictions.extend(results)
+        sel_indices = [options.index(s) for s in selected]
+        results, errors = _parallel_scan_df(df.iloc[sel_indices], "Analyzing selected")
+        _upsert_predictions(results)
         if errors:
-            st.warning(f"Added {len(results)} predictions. {len(errors)} failed:\n" + "\n".join(errors[:10]))
+            st.warning(f"Updated {len(results)} predictions. {len(errors)} failed:\n" + "\n".join(errors[:10]))
         else:
-            st.success(f"Added {len(results)} predictions to the feed. Open Dashboard to view.")
-        progress.progress(1.0, text="Done.")
+            st.success(f"Updated {len(results)} predictions in the feed. Open Dashboard to view.")
 
 
 # ---------------------------------------------------------------------------
 # Page: Historical Performance
 # ---------------------------------------------------------------------------
 
+def _settled_bets_from_df(df_bt: pd.DataFrame) -> list:
+    """Convert an uploaded backtest DataFrame into SettledBet records."""
+    from backend.backtest import SettledBet
+    bets = []
+    for i, r in enumerate(df_bt.to_dict("records")):
+        label = str(r.get("match_label", "") if pd.notna(r.get("match_label")) else "")
+        has_home = pd.notna(r.get("home_team")) and bool(str(r.get("home_team")).strip())
+        has_away = pd.notna(r.get("away_team")) and bool(str(r.get("away_team")).strip())
+        if " vs " in label and not (has_home and has_away):
+            parts = label.split(" vs ", 1)
+            ht, at = parts[0].strip(), parts[1].strip()
+        else:
+            ht = str(r.get("home_team")).strip() if has_home else f"Home {i+1}"
+            at = str(r.get("away_team")).strip() if has_away else f"Away {i+1}"
+        bets.append(
+            SettledBet(
+                date=str(r.get("date", r.get("match_date", ""))),
+                home_team=ht,
+                away_team=at,
+                outcome_backed=str(r.get("outcome_backed", "H")).strip().upper(),
+                model_prob=float(r.get("model_prob", 0.5)),
+                odds_taken=float(r.get("odds_taken", 2.0)),
+                actual_result=str(r.get("actual_result", "H")).strip().upper(),
+                market_prob_home=float(r["market_prob_home"]) if pd.notna(r.get("market_prob_home")) else None,
+                market_prob_draw=float(r["market_prob_draw"]) if pd.notna(r.get("market_prob_draw")) else None,
+                market_prob_away=float(r["market_prob_away"]) if pd.notna(r.get("market_prob_away")) else None,
+                closing_odds=float(r["closing_odds"]) if pd.notna(r.get("closing_odds")) else None,
+                stake_fraction=float(r["stake_fraction"]) if pd.notna(r.get("stake_fraction")) else None,
+            )
+        )
+    return bets
+
+
 def render_historical_performance():
     st.markdown('<div class="main-header">Historical Performance & Backtesting</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header">ROI, hit rate, Brier score, calibration, and bankroll simulation</div>',
+    st.markdown('<div class="sub-header">Live SQLite Prediction Ledger · Calibration Reliability Curve · Settled Bet Backtesting</div>',
                 unsafe_allow_html=True)
 
-    try:
-        from backend.backtest import full_accuracy_report
-        if st.session_state.predictions:
-            sample_preds = []
-            for p in st.session_state.predictions:
-                if p.get("market_comparison"):
-                    sample_preds.append({
-                        "home_team": p["home_team"],
-                        "away_team": p["away_team"],
-                        "outcome_backed": p.get("best_outcome", "home"),
-                        "model_prob": p.get("model_prob_best", 0) / 100,
-                        "odds_taken": _safe_float(p.get("home_odd", 0)),
-                        "actual_result": "H",
-                    })
-            if sample_preds:
-                report = full_accuracy_report(sample_preds)
-                st.json(report)
-            else:
-                st.info("No predictions with odds to backtest.")
-        else:
-            st.info("Build models first to enable backtesting.")
-    except Exception as ex:
-        st.error(f"Backtest module error: {ex}")
+    ledger = PredictionLedger()
+    summary = ledger.ledger_summary()
+    cal = ledger.calibration_report()
 
-    st.subheader("Prediction Ledger")
-    try:
-        from backend.intelligence import PredictionLedger
-        ledger = PredictionLedger()
-        cal = ledger.calibration_report()
-        st.json(cal)
-    except Exception as ex:
-        st.caption(f"Ledger unavailable: {ex}")
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.metric("Logged Predictions", summary.get("total_predictions", 0))
+    with k2:
+        st.metric("Settled", summary.get("scored_predictions", 0))
+    with k3:
+        st.metric("Brier Score", f"{cal['brier_score']:.4f}" if cal.get("brier_score") is not None else "Pending (<20)")
+    with k4:
+        st.metric("Log Loss", f"{cal['log_loss']:.4f}" if cal.get("log_loss") is not None else "Pending (<20)")
+
+    tab_ledger, tab_settle, tab_upload, tab_fduk = st.tabs([
+        "Calibration & Ledger", "Settle Pending Matches", "Backtest Settled CSV/JSON", "Live Historical Sync (football-data.co.uk)"
+    ])
+
+    with tab_ledger:
+        cal_table = cal.get("calibration_table") or {}
+        if cal_table:
+            mids = [v["predicted_midpoint"] for v in cal_table.values() if v.get("actual_hit_rate") is not None]
+            acts = [v["actual_hit_rate"] for v in cal_table.values() if v.get("actual_hit_rate") is not None]
+            fig_cal = go.Figure()
+            fig_cal.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", name="Perfect Calibration", line={"dash": "dash", "color": "gray"}))
+            fig_cal.add_trace(go.Scatter(x=mids, y=acts, mode="lines+markers", name="Model Empirical", line={"color": "#00E5FF", "width": 3}))
+            fig_cal.update_layout(title="Probability Calibration Reliability Diagram", xaxis_title="Predicted Probability", yaxis_title="Empirical Win Rate")
+            st.plotly_chart(fig_cal, use_container_width=True)
+        else:
+            st.info(cal.get("note", "Score at least 20 predictions in the ledger to plot the calibration curve."))
+
+        recent = ledger.list_predictions(limit=50)
+        if recent:
+            st.dataframe(pd.DataFrame(recent), use_container_width=True, hide_index=True)
+
+    with tab_settle:
+        pending = ledger.list_predictions(limit=50, pending_only=True)
+        if not pending:
+            st.info("No pending predictions in the ledger awaiting settlement.")
+        else:
+            opts = [f"#{r['id']} — {r['home_team']} vs {r['away_team']} (H {r['home_win_prob']:.0%} / D {r['draw_prob']:.0%} / A {r['away_win_prob']:.0%})" for r in pending]
+            sel = st.selectbox("Select prediction to settle", opts, key="ledger_settle_sel")
+            sel_row = pending[opts.index(sel)]
+            sc1, sc2 = st.columns(2)
+            with sc1:
+                hg = st.number_input("Actual Home Goals", min_value=0, value=1, step=1, key="settle_hg")
+            with sc2:
+                ag = st.number_input("Actual Away Goals", min_value=0, value=0, step=1, key="settle_ag")
+            actual_res = "H" if hg > ag else ("D" if hg == ag else "A")
+            if st.button(f"Record Result ({actual_res})", type="primary", key="btn_record_ledger"):
+                ledger.record_result(sel_row["id"], actual_res)
+                st.success(f"Recorded {actual_res} ({hg}-{ag}) for {sel_row['home_team']} vs {sel_row['away_team']}.")
+                st.rerun()
+
+    with tab_upload:
+        st.caption("Upload historical settled bets (CSV or JSON with columns: date, home_team, away_team, outcome_backed, model_prob, odds_taken, actual_result) for full ROI, Kelly, and CLV analysis.")
+        uploaded = st.file_uploader("Upload Settled Bets", type=["csv", "json"], key="bt_upload")
+        if uploaded is not None:
+            try:
+                from backend.backtest import full_accuracy_report, SettledBet
+                if uploaded.name.endswith(".json"):
+                    raw = json.loads(uploaded.read().decode("utf-8"))
+                    df_bt = pd.DataFrame(raw)
+                else:
+                    df_bt = pd.read_csv(uploaded)
+                bets = _settled_bets_from_df(df_bt)
+                report = full_accuracy_report(bets)
+                st.json(report)
+            except Exception as ex:
+                st.error(f"Backtest error: {ex}")
+
+    with tab_fduk:
+        st.caption("Download real historical matches + closing Pinnacle/Bet365 odds from football-data.co.uk and run leakage-free walk-forward backtesting.")
+        fc1, fc2, fc3 = st.columns(3)
+        with fc1:
+            sel_div = st.selectbox(
+                "League Division",
+                options=list(FOOTBALL_DATA_UK_DIVISIONS.keys()),
+                format_func=lambda k: f"{FOOTBALL_DATA_UK_DIVISIONS[k][0]} ({k})",
+                key="fduk_div",
+            )
+        with fc2:
+            n_seasons = st.slider("Seasons", 1, 3, 1, key="fduk_seasons")
+        with fc3:
+            min_edge_bt = st.slider("Min Shin Edge (%)", 0.5, 10.0, 2.5, 0.5, key="fduk_min_edge")
+        if st.button("Run Walk-Forward Historical Backtest", type="primary", key="btn_fduk_bt"):
+            with st.spinner(f"Scraping {sel_div} historical CSVs and running walk-forward backtest..."):
+                rows = FootballDataUKScraper().fetch_training_dataset([sel_div], n_seasons=n_seasons)
+                bt_res = run_fduk_rolling_backtest(rows, min_edge_pct=min_edge_bt)
+            if bt_res.get("status") != "ok":
+                st.warning(f"Backtest status: {bt_res.get('status')} (matches fetched: {len(rows)})")
+            else:
+                b1, b2, b3, b4, b5 = st.columns(5)
+                with b1:
+                    st.metric("Evaluated", bt_res["n_evaluated"])
+                with b2:
+                    st.metric("Bets Taken", bt_res["bets_taken"], delta=f"Win {bt_res['hit_rate_pct']:.1f}%")
+                with b3:
+                    st.metric("ROI %", f"{bt_res['roi_pct']:+.2f}%")
+                with b4:
+                    st.metric("Ending Bankroll", f"${bt_res['ending_bankroll']:.2f}")
+                with b5:
+                    st.metric("Brier / LogLoss", f"{bt_res['brier_score']:.4f}", delta=f"LL {bt_res['log_loss']:.4f}")
+                eq = bt_res.get("equity_curve") or []
+                if len(eq) > 1:
+                    fig_eq = go.Figure()
+                    fig_eq.add_trace(go.Scatter(y=eq, mode="lines", name="Bankroll ($)", line={"color": "#00E5FF", "width": 2.5}))
+                    fig_eq.add_hline(y=1000.0, line_dash="dash", line_color="gray")
+                    fig_eq.update_layout(title=f"Walk-Forward Equity Curve — {FOOTBALL_DATA_UK_DIVISIONS[sel_div][0]}", xaxis_title="Bet #", yaxis_title="Bankroll ($)")
+                    st.plotly_chart(fig_eq, use_container_width=True)
+                if bt_res.get("sample_bets"):
+                    st.dataframe(pd.DataFrame(bt_res["sample_bets"]), use_container_width=True, hide_index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1708,6 +2325,18 @@ def render_data_sources():
                 if ba:
                     st.metric("Best Away Odds", f"{ba.get('odd')}", delta=ba.get("site"))
 
+            quotes = [
+                {"site": d.get("name", ""), "home": d.get("home_odd"), "draw": d.get("draw_odd"), "away": d.get("away_odd")}
+                for d in (report.get("sites_data") or [])
+                if d.get("has_odds")
+            ]
+            arb = detect_arbitrage_1x2(quotes) if quotes else {"available": False}
+            if arb.get("available"):
+                if arb.get("is_arbitrage"):
+                    st.success(f"⚡ ARBITRAGE DETECTED! Synthetic ROI: +{arb['arbitrage_roi_pct']:.2f}% | Stake split: {arb['stake_split_pct']}")
+                else:
+                    st.info(f"Synthetic Best-Price Overround across scraped books: {arb['synthetic_overround_pct']:+.2f}%")
+
         st.subheader("Cleaned & Validated Site Data Matrix")
         sites_data = report.get("sites_data", [])
         if sites_data and pd is not None:
@@ -1750,6 +2379,11 @@ def render_system_health():
             st.rerun()
 
     st.subheader("Data Sources & Status")
+    try:
+        from backend.source_status import SOURCE_STATUS
+        st.json(SOURCE_STATUS.report())
+    except Exception as ex:
+        st.error(f"Source status unavailable: {ex}")
     sources = pd.DataFrame([
         {"Source": "Betika API", "Status": "Active", "Coverage": "East Africa fixtures, odds, live"},
         {"Source": "ESPN API", "Status": "Active", "Coverage": "Global team form, league averages"},
@@ -1768,6 +2402,21 @@ def render_system_health():
         {"Source": "streamlit-option-menu", "Status": "Active", "Coverage": "Icon-based sidebar navigation"},
     ])
     st.dataframe(sources, use_container_width=True, hide_index=True)
+
+    st.subheader("Responsible Gambling Controls")
+    from backend.responsible_gambling import ResponsibleGamblingStore
+    rg = ResponsibleGamblingStore()
+    session_limit = st.number_input("Session limit (minutes)", min_value=0, max_value=1440, value=0, step=15)
+    loss_limit = st.number_input("Loss limit (currency units)", min_value=0.0, value=0.0, step=10.0)
+    if st.button("Save responsible limits"):
+        rg.set_limits("streamlit-default", int(session_limit), float(loss_limit))
+        st.success("Limits saved.")
+    cool_hours = st.number_input("Cooling-off (hours)", min_value=1.0, value=24.0, step=1.0)
+    if st.button("Start cooling-off"):
+        rg.cool_off("streamlit-default", float(cool_hours))
+        st.warning("Cooling-off active.")
+    st.json(rg.check("streamlit-default"))
+    st.caption("Statistical estimates are not guarantees. Never stake money you cannot afford to lose.")
 
     st.subheader("Automation Log")
     log_entries = [f"[{datetime.now().strftime('%H:%M:%S')}] System initialized — {len(st.session_state.predictions)} predictions loaded"]
@@ -1809,28 +2458,34 @@ def render_bankroll_portfolio():
         col_a, col_b = st.columns(2)
         with col_a:
             st.subheader("Place Paper Trade")
-            preds = _sorted_predictions()
+            preds = [p for p in _sorted_predictions() if p.get("confidence_tier") != "NO_BET" and _outcome_odds(p) > 1.0]
             if preds:
-                options = [f"[{p.get('confidence_tier', 'NO_BET')}] {p['home_team']} vs {p['away_team']} — {p.get('best_outcome', 'N/A')}" for p in preds]
+                options = [
+                    f"[{p.get('confidence_tier', 'NO_BET')}] {p['home_team']} vs {p['away_team']} — {p.get('best_outcome', 'N/A').upper()} @ {_outcome_odds(p):.2f}"
+                    for p in preds
+                ]
                 sel = st.selectbox("Select prediction", options=options, key="bankroll_sel")
                 idx = options.index(sel) if sel in options else 0
                 p = preds[idx]
-                stake_pct = st.slider("Stake % of bankroll", 0.1, 10.0, float(p.get("stake_suggestion_pct", 1.0)), 0.1, key="bankroll_stake")
+                default_stake = max(0.1, min(10.0, float(p.get("stake_suggestion_pct", 1.0) or 1.0)))
+                stake_pct = st.slider("Stake % of bankroll", 0.1, 10.0, default_stake, 0.1, key="bankroll_stake")
+                backed_odds = _outcome_odds(p)
+                backed_prob = _outcome_prob(p) / 100.0
                 if st.button("Place Paper Bet", type="primary", use_container_width=True, key="bankroll_place"):
                     try:
                         tracker.record_bet(
                             p["match_label"],
                             p.get("best_outcome", "home"),
-                            p.get("model_prob_best", 50) / 100,
-                            _safe_float(p.get("home_odd", 0)) or 2.0,
+                            backed_prob,
+                            backed_odds,
                             stake_pct / 100.0,
                         )
-                        st.success("Paper bet placed.")
+                        st.success(f"Placed paper bet: {p.get('best_outcome', '').upper()} @ {backed_odds:.2f} ({stake_pct:.1f}%).")
                         st.rerun()
                     except Exception as ex:
                         st.error(f"Error placing bet: {ex}")
             else:
-                st.info("No predictions available. Build models first.")
+                st.info("No qualifying +EV predictions with odds available. Scan fixtures or analyze a match first.")
 
         with col_b:
             st.subheader("Settle Result")
@@ -2101,7 +2756,7 @@ def render_deep_analysis_view():
         if st.button("Run Full Site Scrape 🌐", key="btn_run_scrape"):
             with st.spinner("Scraping betting sites with fault-tolerant circuit breakers..."):
                 scraper = RigorousSiteScraper(batch_size=batch_sz)
-                scrape_rep = scraper.scrape_all(limit=int(site_limit))
+                scrape_rep = scraper.scrape_all(limit=site_limit)
 
             st.success(f"Scraped {scrape_rep.get('total_sites_scraped')} sites. Reachable: {scrape_rep.get('successful_connections')}")
 
@@ -2120,6 +2775,7 @@ def render_deep_analysis_view():
             st.json({
                 "cleaned_summary": scrape_rep.get("cleaned_results", {}).get("line_shopping"),
                 "consensus_market_prob": scrape_rep.get("cleaned_results", {}).get("consensus_market_prob"),
+                "arbitrage": scrape_rep.get("arbitrage"),
                 "comparison": scrape_rep.get("comparison"),
                 "fastest_sites": scrape_rep.get("fastest_sites"),
             })
@@ -2138,6 +2794,42 @@ def run_app():
     _inject_theme_css()
     _check_auto_refresh()
 
+    # Auto-analyze all fixtures on every load / refresh cycle
+    if st.session_state.get("auto_analyze", False):
+        last_refresh = st.session_state.get("last_refresh", 0)
+        if last_refresh != st.session_state.get("last_analyzed_refresh", 0):
+            st.session_state.last_analyzed_refresh = last_refresh
+            try:
+                betika = BetikaClient()
+                fixtures = betika.get_all_fixtures()
+                if fixtures:
+                    df = pd.DataFrame(fixtures).reindex(
+                        columns=["match_id", "home_team", "away_team", "start_time",
+                                 "competition_name", "home_odd", "draw_odd", "away_odd", "category"]
+                    )
+                    df = df[df["home_odd"].notna() & df["draw_odd"].notna() & df["away_odd"].notna()]
+                    if not df.empty:
+                        decay = _safe_float(st.session_state.get("default_decay"), 0.92)
+                        shrinkage_k = _safe_float(st.session_state.get("default_shrinkage_k"), 6.0)
+                        home_adv = _safe_float(st.session_state.get("default_home_adv"), 1.0)
+                        results, errors = [], []
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                            future_map = {
+                                pool.submit(_scan_fixture_worker, fx, decay, shrinkage_k, home_adv): fx
+                                for fx in df.to_dict("records")
+                            }
+                            for fut in concurrent.futures.as_completed(future_map):
+                                rec = fut.result()
+                                if rec and "_error" not in rec:
+                                    results.append(rec)
+                                elif rec and "_error" in rec:
+                                    errors.append(rec["_error"])
+                        if results:
+                            _upsert_predictions(results)
+            except Exception:
+                # Fail silently on load; user can manually scan from Fixtures page.
+                pass
+
     st.set_page_config(
         page_title="PredictBet AI — Football Intelligence Engine",
         page_icon="⚽",
@@ -2155,6 +2847,7 @@ def run_app():
             st.button(theme_icon, key="theme_toggle", on_click=_toggle_theme, help="Toggle theme")
 
         st.markdown("---")
+        st.caption("Statistical estimates are not guarantees. Never stake money you cannot afford to lose.")
 
         if option_menu is not None:
             page = option_menu(
@@ -2164,7 +2857,9 @@ def run_app():
                     "Deep Analysis & H2H",
                     "Match Analyzer",
                     "Fixtures",
+                    "Backtesting",
                     "Team Intel",
+                    "Arbitrage & Sites",
                     "Bankroll",
                     "Settings",
                     "System Health",
@@ -2174,7 +2869,9 @@ def run_app():
                     "search",
                     "graph-up-arrow",
                     "calendar-event",
+                    "clipboard-data",
                     "people",
+                    "globe2",
                     "wallet2",
                     "gear",
                     "heart-pulse",
@@ -2196,7 +2893,9 @@ def run_app():
                     "Deep Analysis & H2H",
                     "Match Analyzer",
                     "Today's Fixtures",
+                    "Backtesting",
                     "Team Intel",
+                    "Arbitrage & Sites",
                     "Bankroll & Portfolio",
                     "Settings",
                     "System Health",
@@ -2233,6 +2932,8 @@ def run_app():
         "Fixtures": "Today's Fixtures",
         "Today's Fixtures": "Today's Fixtures",
         "Team Intel": "Team Intel",
+        "Arbitrage & Sites": "Arbitrage & Sites",
+        "Backtesting": "Backtesting",
         "Bankroll & Portfolio": "Bankroll & Portfolio",
         "Bankroll": "Bankroll & Portfolio",
         "Settings": "Settings",
@@ -2248,8 +2949,45 @@ def run_app():
         render_match_analyzer()
     elif target == "Today's Fixtures":
         render_betika_fixtures()
+    elif target == "Backtesting":
+        render_historical_performance()
     elif target == "Team Intel":
         render_team_intel()
+    elif target == "Arbitrage & Sites":
+        st.markdown("### ⚡ Sharp Value, Steam & Portfolio Kelly Scanner")
+        if st.button("Run Sharp Scan on Loaded Predictions", type="primary", key="btn_sharp_scan_st"):
+            try:
+                from backend.sharp_scanner import run_sharp_scan
+                raw_preds = st.session_state.get("predictions") or []
+                fixtures_payload = []
+                for p in raw_preds:
+                    odds = p.get("odds") or {}
+                    probs = p.get("probabilities") or p.get("model_probs") or {}
+                    if all(odds.get(k) for k in ("home", "draw", "away")) and all(probs.get(k) is not None for k in ("home", "draw", "away")):
+                        fixtures_payload.append({
+                            "match_label": p.get("match_label") or f"{p.get('home_team', '?')} vs {p.get('away_team', '?')}",
+                            "odds": odds,
+                            "opening_odds": p.get("opening_odds") or {},
+                            "bookmaker_odds": p.get("bookmaker_odds") or {},
+                            "model_probs": probs,
+                        })
+                report = run_sharp_scan(fixtures_payload, min_edge_pct=1.5, max_total_exposure=0.20, kelly_multiplier=0.25)
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("Fixtures Scanned", report["fixtures_scanned"])
+                c2.metric("Value Picks", report["value_picks_count"])
+                c3.metric("Surebets", report["arbitrage_count"])
+                c4.metric("Steam Signals", report["steam_signals_count"])
+                if report["value_picks"]:
+                    st.dataframe(report["value_picks"], use_container_width=True)
+                if report["arbitrage_opportunities"]:
+                    st.markdown("#### Cross-Bookmaker Surebets")
+                    st.dataframe(report["arbitrage_opportunities"], use_container_width=True)
+                if report["warnings"]:
+                    st.warning("Scanner warnings: " + " | ".join(report["warnings"]))
+            except Exception as exc:
+                st.error(f"Sharp scan failed: {exc}")
+        st.markdown("---")
+        render_data_sources()
     elif target == "Bankroll & Portfolio":
         render_bankroll_portfolio()
     elif target == "Settings":

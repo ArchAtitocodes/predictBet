@@ -1,0 +1,76 @@
+"""Live Brier/log-loss tracking with immutable prediction records."""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import threading
+import time
+from typing import Any, Dict
+
+
+class LiveMetricsStore:
+    def __init__(self, db_path: str = "eqfbis_live_metrics.sqlite3"):
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        with sqlite3.connect(db_path, timeout=15.0) as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS live_predictions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at REAL NOT NULL,
+                    model_name TEXT NOT NULL,
+                    probabilities TEXT NOT NULL,
+                    actual_result TEXT,
+                    settled_at REAL
+                )
+            """)
+
+    def record(self, model_name: str, probabilities: Dict[str, float]) -> int:
+        with self._lock:
+            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                cur = conn.execute(
+                    "INSERT INTO live_predictions(created_at,model_name,probabilities) VALUES(?,?,?)",
+                    (time.time(), model_name, json.dumps(probabilities, sort_keys=True)),
+                )
+                return cur.lastrowid or 0
+
+    def settle(self, prediction_id: int, actual_result: str):
+        if actual_result not in ("H", "D", "A"):
+            raise ValueError("actual_result must be H, D, or A")
+        with self._lock:
+            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                cur = conn.execute(
+                    "UPDATE live_predictions SET actual_result=?,settled_at=? WHERE id=? AND actual_result IS NULL",
+                    (actual_result, time.time(), prediction_id),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("prediction not pending or does not exist")
+
+    def metrics(self, model_name: str | None = None) -> Dict[str, Any]:
+        sql = "SELECT probabilities,actual_result FROM live_predictions WHERE actual_result IS NOT NULL"
+        params = ()
+        if model_name:
+            sql += " AND model_name=?"
+            params = (model_name,)
+        with self._lock:
+            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                rows = conn.execute(sql, params).fetchall()
+        if not rows:
+            return {"status": "no_data", "n": 0, "brier_score": None, "log_loss": None}
+        brier = 0.0
+        log_loss = 0.0
+        for raw, actual in rows:
+            probs = json.loads(raw)
+            target = {"H": (1, 0, 0), "D": (0, 1, 0), "A": (0, 0, 1)}[actual]
+            values = [float(probs.get(k, 0.0)) for k in ("H", "D", "A")]
+            brier += sum((values[i] - target[i]) ** 2 for i in range(3)) / 3
+            p = max(min(values[{"H": 0, "D": 1, "A": 2}[actual]], 1 - 1e-6), 1e-6)
+            log_loss += -math.log(p)
+        n = len(rows)
+        return {
+            "status": "ok" if n >= 20 else "insufficient_data",
+            "n": n,
+            "brier_score": round(brier / n, 4),
+            "log_loss": round(log_loss / n, 4),
+        }

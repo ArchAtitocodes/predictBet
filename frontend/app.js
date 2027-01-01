@@ -1270,21 +1270,23 @@ setupTeamInfoAutocomplete($('#teamInfoSearch'), $('#teamInfoSuggestions'));
    PREDICTIONS FEED LOGIC
    ============================================================ */
 
-$('#tabPredFeed').addEventListener('click', () => {
-    $('#tabPredFeed').classList.add('active');
-    $('#tabMatchAnalyzer').classList.remove('active');
-    $('#viewPredFeed').classList.add('active');
-    $('#viewMatchAnalyzer').classList.remove('active');
-    $('.topbar-actions').classList.remove('force-show');
-});
+function activateMainTab(tabId, viewId, showTopbarActions = false) {
+    document.querySelectorAll('.main-tab').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.tab-view').forEach(el => el.classList.remove('active'));
+    const tab = document.getElementById(tabId);
+    const view = document.getElementById(viewId);
+    if (tab) tab.classList.add('active');
+    if (view) view.classList.add('active');
+    const topbar = $('.topbar-actions');
+    if (topbar) topbar.classList.toggle('force-show', showTopbarActions);
+}
 
-$('#tabMatchAnalyzer').addEventListener('click', () => {
-    $('#tabMatchAnalyzer').classList.add('active');
-    $('#tabPredFeed').classList.remove('active');
-    $('#viewMatchAnalyzer').classList.add('active');
-    $('#viewPredFeed').classList.remove('active');
-    $('.topbar-actions').classList.add('force-show');
-});
+$('#tabPredFeed').addEventListener('click', () => activateMainTab('tabPredFeed', 'viewPredFeed', false));
+$('#tabQuantIntel').addEventListener('click', () => activateMainTab('tabQuantIntel', 'viewQuantIntel', false));
+$('#tabGlobalScan').addEventListener('click', () => activateMainTab('tabGlobalScan', 'viewGlobalScan', false));
+$('#tabArbLab').addEventListener('click', () => activateMainTab('tabArbLab', 'viewArbLab', false));
+$('#tabBacktest').addEventListener('click', () => activateMainTab('tabBacktest', 'viewBacktest', false));
+$('#tabMatchAnalyzer').addEventListener('click', () => activateMainTab('tabMatchAnalyzer', 'viewMatchAnalyzer', true));
 
 // Hide topbar actions on load since Predictions Feed is default
 // (handled purely via CSS now — see .topbar-actions default state)
@@ -1415,4 +1417,547 @@ function renderPredictions(predictions) {
 checkServerStatus();
 renderSidebar();
 renderMain();
+
+/* ============================================================
+   QUANT TERMINAL CONTROLLERS (Quant Intel, Global Scanner, Arb Lab, Backtester)
+   ============================================================ */
+
+function renderQuantIntelResult(d) {
+    const out = $('#quantIntelOutput');
+    if (!out) return;
+    const m = d.model;
+    const mc = d.monte_carlo || {};
+    const ctx = d.context_adjustments || {};
+    const telemetry = d.telemetry || {};
+
+    const chips = Object.entries(telemetry).map(([k, v]) => {
+        const ok = v && v.ok;
+        const ms = v && v.latency_ms != null ? `${v.latency_ms}ms` : '';
+        return `<span class="telemetry-chip ${ok ? 'ok' : 'fail'}">${ok ? '●' : '○'} ${escapeHtml(k)} ${escapeHtml(ms)}</span>`;
+    }).join('');
+
+    const notesHtml = (ctx.notes || []).length
+        ? `<ul style="margin:6px 0 0 18px; font-size:13px; color:var(--text-dim);">${ctx.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`
+        : '<div style="font-size:13px; color:var(--text-dim);">No special contextual adjustments triggered.</div>';
+
+    const wx = d.weather || {};
+    const wxText = wx.available
+        ? `${wx.temp_c ?? '?'}°C · Wind ${wx.wind_kmh ?? '?'} km/h · ${wx.pitch_impact || 'Normal'}`
+        : 'Unavailable';
+
+    const xgH = (d.xg_home || {}).available ? `${d.xg_home.avg_xg_for} xG / ${d.xg_home.avg_xg_against} xGA (${d.xg_home.regression_flag || ''})` : 'N/A';
+    const xgA = (d.xg_away || {}).available ? `${d.xg_away.avg_xg_for} xG / ${d.xg_away.avg_xg_against} xGA (${d.xg_away.regression_flag || ''})` : 'N/A';
+
+    let modelHtml = '<div class="quant-section-card">Insufficient team form data for Poisson model.</div>';
+    if (m) {
+        const hw = (m.home_win_prob * 100).toFixed(1);
+        const dr = (m.draw_prob * 100).toFixed(1);
+        const aw = (m.away_win_prob * 100).toFixed(1);
+        const o25 = (m.over_2_5_prob * 100).toFixed(1);
+        const btts = (m.btts_yes_prob * 100).toFixed(1);
+        modelHtml = `
+            <div class="quant-kpi-grid">
+                <div class="quant-kpi"><div class="quant-kpi-label">Expected Goals</div><div class="quant-kpi-val">${m.expected_home_goals.toFixed(2)} - ${m.expected_away_goals.toFixed(2)}</div></div>
+                <div class="quant-kpi"><div class="quant-kpi-label">1X2 Probabilities</div><div class="quant-kpi-val">${hw}% / ${dr}% / ${aw}%</div></div>
+                <div class="quant-kpi"><div class="quant-kpi-label">Over 2.5 / BTTS</div><div class="quant-kpi-val">${o25}% / ${btts}%</div></div>
+                <div class="quant-kpi"><div class="quant-kpi-label">Grade &amp; Latency</div><div class="quant-kpi-val">${escapeHtml(d.data_grade || 'B')} · ${d.total_latency_ms || 0}ms</div></div>
+            </div>`;
+    }
+
+    let mcHtml = '';
+    if (mc.available) {
+        mcHtml = `
+            <div class="quant-section-card">
+                <h3 style="margin:0 0 10px 0; font-size:15px;">🎲 Monte Carlo Uncertainty (${mc.trials} trials · P5 / P50 / P95)</h3>
+                <table class="quant-table">
+                    <thead><tr><th>Market</th><th>P5 (Downside)</th><th>P50 (Median)</th><th>P95 (Upside)</th></tr></thead>
+                    <tbody>
+                        <tr><td>Home Win</td><td>${mc.home_win_ci.p5}%</td><td>${mc.home_win_ci.p50}%</td><td>${mc.home_win_ci.p95}%</td></tr>
+                        <tr><td>Draw</td><td>${mc.draw_ci.p5}%</td><td>${mc.draw_ci.p50}%</td><td>${mc.draw_ci.p95}%</td></tr>
+                        <tr><td>Away Win</td><td>${mc.away_win_ci.p5}%</td><td>${mc.away_win_ci.p50}%</td><td>${mc.away_win_ci.p95}%</td></tr>
+                        <tr><td>Over 2.5 Goals</td><td>${mc.over_2_5_ci.p5}%</td><td>${mc.over_2_5_ci.p50}%</td><td>${mc.over_2_5_ci.p95}%</td></tr>
+                        <tr><td>BTTS Yes</td><td>${mc.btts_yes_ci.p5}%</td><td>${mc.btts_yes_ci.p50}%</td><td>${mc.btts_yes_ci.p95}%</td></tr>
+                    </tbody>
+                </table>
+            </div>`;
+    }
+
+    const evList = d.multi_market_ev || [];
+    const evHtml = evList.length ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 10px 0; font-size:15px;">💎 Multi-Market +EV &amp; Kelly Scanner</h3>
+            <table class="quant-table">
+                <thead><tr><th>Market</th><th>Selection</th><th>Model %</th><th>Fair Odds</th><th>Offered</th><th>Edge</th><th>EV %</th><th>Kelly %</th><th>Tier</th></tr></thead>
+                <tbody>
+                    ${evList.map(p => `
+                        <tr>
+                            <td>${escapeHtml(p.market)}</td>
+                            <td><strong>${escapeHtml(p.selection)}</strong></td>
+                            <td>${p.model_prob_pct}%</td>
+                            <td>${p.fair_odds}</td>
+                            <td>${p.offered_odds}</td>
+                            <td style="color:${p.edge_pts > 0 ? 'var(--cyan)' : 'var(--red)'}">${p.edge_pts > 0 ? '+' : ''}${p.edge_pts}</td>
+                            <td style="color:${p.ev_pct > 0 ? 'var(--cyan)' : 'var(--red)'}">${p.ev_pct > 0 ? '+' : ''}${p.ev_pct}%</td>
+                            <td>${p.kelly_stake_pct}%</td>
+                            <td><span class="tier-badge ${escapeHtml(p.tier)}">${escapeHtml(p.tier)}</span></td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>` : '<div class="quant-section-card" style="font-size:13px; color:var(--text-dim);">Supply 1X2 / O-U / BTTS odds above to compute Shin-devigged +EV &amp; Kelly stakes.</div>';
+
+    const ah = d.asian_handicap || {};
+    const ahKeys = Object.keys(ah);
+    const ahHtml = ahKeys.length ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 10px 0; font-size:15px;">📐 Dixon-Coles Asian Handicap Matrix</h3>
+            <table class="quant-table">
+                <thead><tr><th>Line</th><th>Home Cover %</th><th>Push %</th><th>Away Cover %</th><th>Home (No-Push) %</th></tr></thead>
+                <tbody>
+                    ${ahKeys.map(k => `
+                        <tr>
+                            <td><strong>${escapeHtml(k)}</strong></td>
+                            <td>${(ah[k].home_win * 100).toFixed(1)}%</td>
+                            <td>${(ah[k].push * 100).toFixed(1)}%</td>
+                            <td>${(ah[k].away_win * 100).toFixed(1)}%</td>
+                            <td>${(ah[k].home_win_no_push * 100).toFixed(1)}%</td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>` : '';
+
+    const cs = d.correct_score_matrix || {};
+    const csTop = cs.top_scorelines || [];
+    const csHtml = csTop.length ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 10px 0; font-size:15px;">🎯 Exact Scoreline Top-5 &amp; Clean Sheet Matrix</h3>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                ${csTop.map(s => `<span class="telemetry-chip ok"><strong>${escapeHtml(s.scoreline)}</strong> · ${s.prob_pct}% (Fair ${s.fair_odds})</span>`).join('')}
+            </div>
+            <div style="font-size:13px; color:var(--text-dim);">
+                Clean Sheet: <strong>${escapeHtml(d.home_team)}</strong> ${cs.home_clean_sheet_pct}% · <strong>${escapeHtml(d.away_team)}</strong> ${cs.away_clean_sheet_pct}% &nbsp;|&nbsp;
+                Win-to-Nil: <strong>${escapeHtml(d.home_team)}</strong> ${cs.home_win_to_nil_pct}% · <strong>${escapeHtml(d.away_team)}</strong> ${cs.away_win_to_nil_pct}%
+            </div>
+        </div>` : '';
+
+    const lm = d.line_movement || {};
+    const lmHtml = lm.available ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 8px 0; font-size:15px;">📉 Line Movement &amp; Steam Detector (${lm.n_snapshots} snapshots)</h3>
+            <div style="font-size:13px; line-height:1.6;">
+                <div><strong>Opening:</strong> ${lm.opening.home} / ${lm.opening.draw} / ${lm.opening.away} (${escapeHtml(lm.opening.bookmaker)}) &rarr; <strong>Current:</strong> ${lm.current.home} / ${lm.current.draw} / ${lm.current.away}</div>
+                <div><strong>Implied Prob Shift:</strong> Home ${lm.deltas.home_prob_delta_pct > 0 ? '+' : ''}${lm.deltas.home_prob_delta_pct}% · Draw ${lm.deltas.draw_prob_delta_pct > 0 ? '+' : ''}${lm.deltas.draw_prob_delta_pct}% · Away ${lm.deltas.away_prob_delta_pct > 0 ? '+' : ''}${lm.deltas.away_prob_delta_pct}%</div>
+                ${(lm.steam_moves || []).length ? `<div style="margin-top:6px;">${lm.steam_moves.map(sm => `<span class="tier-badge LOCK">🔥 STEAM ${escapeHtml(sm.side)} (+${sm.prob_shift_pct}%: ${sm.opening_odd} &rarr; ${sm.current_odd})</span>`).join(' ')}</div>` : ''}
+            </div>
+        </div>` : '';
+
+    const ml = d.ml_prediction || {};
+    const mlHtml = ml.available ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 8px 0; font-size:15px;">🤖 Trained ML Ensemble (${escapeHtml(ml.model_type || 'ML')})</h3>
+            <div style="font-size:13px;">1X2 ML Probabilities: Home <strong>${(ml.home_win_prob * 100).toFixed(1)}%</strong> · Draw <strong>${(ml.draw_prob * 100).toFixed(1)}%</strong> · Away <strong>${(ml.away_win_prob * 100).toFixed(1)}%</strong></div>
+        </div>` : '';
+
+    const cons = d.consensus || {};
+    const consHtml = cons.home_win_prob !== undefined ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 8px 0; font-size:15px;">🧬 Consensus Probability Blend (${cons.n_sources || 1} source${(cons.n_sources || 1) > 1 ? 's' : ''} · Agreement ${Math.round((cons.agreement_score || 0) * 100)}%)</h3>
+            <div style="font-size:13px;">
+                Home <strong>${(cons.home_win_prob * 100).toFixed(1)}%</strong> ·
+                Draw <strong>${(cons.draw_prob * 100).toFixed(1)}%</strong> ·
+                Away <strong>${(cons.away_win_prob * 100).toFixed(1)}%</strong>
+                ${cons.max_home_spread_pct ? ` &nbsp;|&nbsp; <span style="color:var(--text-dim);">Max home spread: ${cons.max_home_spread_pct}%</span>` : ''}
+            </div>
+        </div>` : '';
+
+    const cc = d.corners_cards || {};
+    const ccCorners = cc.corners || {};
+    const ccCards = cc.cards || {};
+    const ccHtml = cc.available ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 8px 0; font-size:15px;">🚩 Corners &amp; Cards Projections</h3>
+            <div style="font-size:13px; line-height:1.6;">
+                ${ccCorners.available ? `<div><strong>Corners:</strong> Exp <strong>${ccCorners.expected_total_corners}</strong> (${ccCorners.expected_home_corners} - ${ccCorners.expected_away_corners}) · O8.5: <strong>${ccCorners.over_8_5_pct}%</strong> · O9.5: <strong>${ccCorners.over_9_5_pct}%</strong> · O10.5: <strong>${ccCorners.over_10_5_pct}%</strong></div>` : ''}
+                ${ccCards.available ? `<div><strong>Yellow Cards:</strong> Exp <strong>${ccCards.expected_total_yellows}</strong> · O3.5: <strong>${ccCards.over_3_5_pct}%</strong> · O4.5: <strong>${ccCards.over_4_5_pct}%</strong>${ccCards.referee_used ? ` · Ref: ${escapeHtml(ccCards.referee_used)} (${escapeHtml(ccCards.strictness_tier || '')})` : ''}</div>` : ''}
+            </div>
+        </div>` : '';
+
+    const mb = d.multi_book_odds || {};
+    const mbQuotes = mb.quotes || [];
+    const mbHtml = mb.available && mbQuotes.length ? `
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 10px 0; font-size:15px;">🏦 Multi-Bookmaker Consensus (${mb.n_books} book${mb.n_books > 1 ? 's' : ''})</h3>
+            <table class="quant-table">
+                <thead><tr><th>Bookmaker</th><th>Home</th><th>Draw</th><th>Away</th></tr></thead>
+                <tbody>
+                    ${mbQuotes.map(q => `<tr><td><strong>${escapeHtml(q.site)}</strong></td><td>${q.home}</td><td>${q.draw}</td><td>${q.away}</td></tr>`).join('')}
+                    ${mb.consensus_fair_odds ? `<tr style="border-top:1px solid var(--border);"><td><em>Shin Consensus Fair</em></td><td><strong>${mb.consensus_fair_odds.home}</strong></td><td><strong>${mb.consensus_fair_odds.draw}</strong></td><td><strong>${mb.consensus_fair_odds.away}</strong></td></tr>` : ''}
+                </tbody>
+            </table>
+        </div>` : '';
+
+    out.innerHTML = `
+        <div class="telemetry-bar">${chips}</div>
+        ${modelHtml}
+        ${consHtml}
+        <div class="quant-section-card">
+            <h3 style="margin:0 0 8px 0; font-size:15px;">🧠 Context, xG, Weather &amp; Injury Intelligence</h3>
+            <div style="font-size:13px; line-height:1.6;">
+                <div><strong>${escapeHtml(d.home_team)} Understat xG:</strong> ${escapeHtml(xgH)} &nbsp;|&nbsp; <strong>${escapeHtml(d.away_team)} Understat xG:</strong> ${escapeHtml(xgA)}</div>
+                <div><strong>ClubELO:</strong> ${d.elo_home ?? 'N/A'} vs ${d.elo_away ?? 'N/A'} &nbsp;|&nbsp; <strong>Weather:</strong> ${escapeHtml(wxText)}</div>
+                <div><strong>Injury/News Risk:</strong> ${escapeHtml(d.home_team)} (${escapeHtml((d.news_home || {}).risk_level || 'LOW')}) vs ${escapeHtml(d.away_team)} (${escapeHtml((d.news_away || {}).risk_level || 'LOW')})</div>
+                <div><strong>Context Multipliers:</strong> Home x${ctx.home_multiplier ?? 1} · Away x${ctx.away_multiplier ?? 1}</div>
+                ${notesHtml}
+            </div>
+        </div>
+        ${evHtml}
+        ${mbHtml}
+        ${ccHtml}
+        ${csHtml}
+        ${lmHtml}
+        ${mlHtml}
+        ${mcHtml}
+        ${ahHtml}
+    `;
+}
+
+if ($('#btnRunQuantIntel')) {
+    $('#btnRunQuantIntel').addEventListener('click', async () => {
+        const home = ($('#qiHome').value || '').trim();
+        const away = ($('#qiAway').value || '').trim();
+        if (!home || !away) return showToast('Enter both Home and Away team names', 'error');
+        const btn = $('#btnRunQuantIntel');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Scraping 12 Sources...';
+        try {
+            const params = new URLSearchParams({ home, away, league: $('#qiLeague').value });
+            if ($('#qiOddsH').value) params.set('odds_home', $('#qiOddsH').value);
+            if ($('#qiOddsD').value) params.set('odds_draw', $('#qiOddsD').value);
+            if ($('#qiOddsA').value) params.set('odds_away', $('#qiOddsA').value);
+            if ($('#qiO25').value) params.set('over_2_5', $('#qiO25').value);
+            if ($('#qiBttsY').value) params.set('btts_yes', $('#qiBttsY').value);
+            const res = await fetch(`/api/aggressive-intel?${params.toString()}`);
+            if (!res.ok) throw new Error('Request failed');
+            const data = await res.json();
+            renderQuantIntelResult(data);
+        } catch (e) {
+            $('#quantIntelOutput').innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '⚡ Run Aggressive Quant Analysis';
+        }
+    });
+}
+
+if ($('#btnRunGlobalScan')) {
+    $('#btnRunGlobalScan').addEventListener('click', async () => {
+        const btn = $('#btnRunGlobalScan');
+        const parlayBox = $('#globalScanParlay');
+        const grid = $('#globalScanOutput');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Scanning...';
+        parlayBox.innerHTML = '';
+        grid.innerHTML = '<div class="empty-state">Running parallel 12-source scrape across global fixtures...</div>';
+        try {
+            const src = $('#gsSource').value;
+            const lim = $('#gsLimit').value;
+            const res = await fetch(`/api/aggressive-scan?source=${encodeURIComponent(src)}&limit=${encodeURIComponent(lim)}`);
+            if (!res.ok) throw new Error('Global scan failed');
+            const data = await res.json();
+
+            const parlay = data.optimal_parlay || {};
+            const port = data.portfolio_kelly || {};
+            let topBoxes = '';
+            if (parlay.available) {
+                topBoxes += `
+                    <div class="parlay-card">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <h3 style="margin:0; font-size:16px;">🎯 Optimal Uncorrelated ${parlay.n_legs}-Leg Parlay</h3>
+                            <div style="font-family:var(--font-mono); font-size:14px;">
+                                Combined Odds: <strong>${parlay.combined_odds}</strong> &middot;
+                                EV: <strong style="color:var(--cyan)">+${parlay.parlay_ev_pct}%</strong> &middot;
+                                Quarter-Kelly: <strong>${parlay.recommended_stake_pct}%</strong>
+                            </div>
+                        </div>
+                        <div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:8px;">
+                            ${(parlay.legs || []).map(l => `<span class="telemetry-chip ok">${escapeHtml(l.match_label)}: ${escapeHtml(l.selection)} @ ${l.odds} (+${l.ev_pct}% EV)</span>`).join('')}
+                        </div>
+                    </div>`;
+            }
+            if (port.available) {
+                topBoxes += `
+                    <div class="quant-section-card" style="margin-top:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                            <h3 style="margin:0; font-size:15px;">💼 Simultaneous Kelly Portfolio (${port.n_bets} bets · $1,000 bankroll)</h3>
+                            <div style="font-family:var(--font-mono); font-size:13px;">
+                                Exposure: <strong>${port.total_exposure_pct}% ($${port.total_stake_amount})</strong> &middot;
+                                Expected Profit: <strong style="color:var(--cyan)">+$${port.expected_profit} (+${port.expected_portfolio_roi_pct}% ROI)</strong>
+                            </div>
+                        </div>
+                        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                            ${(port.allocations || []).map(a => `<span class="telemetry-chip ok">${escapeHtml(a.match_label)}: ${escapeHtml(a.selection)} · Stake <strong>${a.stake_pct}% ($${a.stake_amount})</strong></span>`).join('')}
+                        </div>
+                    </div>`;
+            }
+            parlayBox.innerHTML = topBoxes;
+
+            const list = data.matches || [];
+            if (!list.length) {
+                grid.innerHTML = '<div class="empty-state">No fixtures with sufficient form data returned.</div>';
+                return;
+            }
+            grid.innerHTML = list.map(m => {
+                const bp = m.best_pick;
+                const tier = bp ? bp.tier : 'LEAN';
+                return `
+                    <div class="pred-card tier-${escapeHtml(tier)}">
+                        <div class="pred-main">
+                            <div class="pred-header">
+                                <div class="pred-teams">${escapeHtml(m.match_label)}</div>
+                                <div class="pred-tier">${escapeHtml(tier)}</div>
+                            </div>
+                            <div style="font-size:12px; color:var(--text-dim); margin-top:-6px;">
+                                ${escapeHtml(m.league_name || m.league_slug)} &middot; Grade ${escapeHtml(m.data_grade || 'B')} &middot; ${m.latency_ms}ms
+                            </div>
+                            <div class="pred-bet">${bp ? `BEST: ${escapeHtml(bp.market)} · ${escapeHtml(bp.selection)} @ ${bp.offered_odds}` : `xG: ${m.expected_home_goals.toFixed(2)} - ${m.expected_away_goals.toFixed(2)}`}</div>
+                            <div class="pred-stats">
+                                <div class="pred-stat-item"><span class="pred-stat-label">1X2</span><span class="pred-stat-val">${(m.home_win_prob * 100).toFixed(0)}/${(m.draw_prob * 100).toFixed(0)}/${(m.away_win_prob * 100).toFixed(0)}%</span></div>
+                                <div class="pred-stat-item"><span class="pred-stat-label">EV</span><span class="pred-stat-val" style="color:var(--cyan)">${bp ? (bp.ev_pct > 0 ? '+' : '') + bp.ev_pct + '%' : 'N/A'}</span></div>
+                                <div class="pred-stat-item"><span class="pred-stat-label">Kelly</span><span class="pred-stat-val">${bp ? bp.kelly_stake_pct + '%' : '0%'}</span></div>
+                                <div class="pred-stat-item"><span class="pred-stat-label">xG</span><span class="pred-stat-val">${m.expected_home_goals.toFixed(2)}-${m.expected_away_goals.toFixed(2)}</span></div>
+                            </div>
+                        </div>
+                    </div>`;
+            }).join('');
+        } catch (e) {
+            grid.innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '🌍 Scan Global Markets';
+        }
+    });
+}
+
+if ($('#btnRunArbScan')) {
+    $('#btnRunArbScan').addEventListener('click', async () => {
+        const btn = $('#btnRunArbScan');
+        const out = $('#arbLabOutput');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Comparing Books...';
+        try {
+            const res = await fetch('/api/arbitrage/scan');
+            if (!res.ok) throw new Error('Arbitrage scan failed');
+            const data = await res.json();
+            const opps = data.opportunities || [];
+            if (!opps.length) {
+                out.innerHTML = '<div class="empty-state">No overlapping multi-bookmaker fixtures found right now.</div>';
+                return;
+            }
+            out.innerHTML = `
+                <div class="quant-section-card">
+                    <table class="quant-table">
+                        <thead><tr><th>Match</th><th>League</th><th>Synthetic Hold</th><th>Arb ROI</th><th>Best Home</th><th>Best Draw</th><th>Best Away</th></tr></thead>
+                        <tbody>
+                            ${opps.map(o => `
+                                <tr>
+                                    <td><strong>${escapeHtml(o.match_label)}</strong></td>
+                                    <td>${escapeHtml(o.league || '')}</td>
+                                    <td style="color:${o.is_arbitrage ? 'var(--cyan)' : 'var(--text)'}">${o.synthetic_overround_pct}%</td>
+                                    <td>${o.is_arbitrage ? `<span class="tier-badge LOCK">+${o.arbitrage_roi_pct}% ARB</span>` : '—'}</td>
+                                    <td>${o.best_home.odd} (${escapeHtml(o.best_home.site)})</td>
+                                    <td>${o.best_draw.odd} (${escapeHtml(o.best_draw.site)})</td>
+                                    <td>${o.best_away.odd} (${escapeHtml(o.best_away.site)})</td>
+                                </tr>`).join('')}
+                        </tbody>
+                    </table>
+                </div>`;
+        } catch (e) {
+            out.innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '⚖️ Scan Arbitrage';
+        }
+    });
+}
+
+if ($('#btnRunSharpScan')) {
+    $('#btnRunSharpScan').addEventListener('click', async () => {
+        const btn = $('#btnRunSharpScan');
+        const out = $('#sharpScanOutput');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Running Sharp Scan...';
+        try {
+            const predRes = await fetch('/api/predictions');
+            const predData = predRes.ok ? await predRes.json() : { predictions: [] };
+            const preds = predData.predictions || [];
+            const fixtures = preds
+                .filter(p => p.odds && p.odds.home && p.odds.draw && p.odds.away && p.model_probs)
+                .map(p => ({
+                    match_label: p.match_label || `${p.home_team || '?'} vs ${p.away_team || '?'}`,
+                    odds: p.odds,
+                    opening_odds: p.opening_odds || {},
+                    bookmaker_odds: p.bookmaker_odds || {},
+                    model_probs: p.model_probs,
+                }));
+
+            const res = await fetch('/api/sharp-scan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fixtures, min_edge_pct: 1.5, max_total_exposure: 0.20, kelly_multiplier: 0.25 }),
+            });
+            if (!res.ok) throw new Error('Sharp scan failed');
+            const data = await res.json();
+            const picks = data.value_picks || [];
+            const arbs = data.arbitrage_opportunities || [];
+            const steam = data.steam_moves || [];
+            const warnings = data.warnings || [];
+
+            let html = `<div class="quant-section-card">
+                <h3 style="margin-top:0;">Sharp Value Scan (${data.fixtures_scanned || 0} fixtures · ${data.elapsed_ms || 0} ms)</h3>
+                <div style="font-size:12px; color:var(--text-dim); margin-bottom:10px;">
+                    Value Picks: <strong>${picks.length}</strong> · Surebets: <strong>${arbs.length}</strong> · Steam Moves: <strong>${steam.length}</strong>
+                </div>`;
+
+            if (picks.length) {
+                html += `<table class="quant-table">
+                    <thead><tr><th>Match</th><th>Pick</th><th>Tier</th><th>Model %</th><th>Shin %</th><th>Odds</th><th>Edge</th><th>EV</th><th>Stake</th></tr></thead>
+                    <tbody>${picks.map(p => `
+                        <tr>
+                            <td><strong>${escapeHtml(p.match_label)}</strong></td>
+                            <td>${escapeHtml(p.outcome.toUpperCase())}</td>
+                            <td><span class="tier-badge ${escapeHtml(p.tier)}">${escapeHtml(p.tier)}</span></td>
+                            <td>${(p.model_prob * 100).toFixed(1)}%</td>
+                            <td>${(p.shin_prob * 100).toFixed(1)}%</td>
+                            <td>${p.market_odds}</td>
+                            <td>+${p.edge_pts}%</td>
+                            <td>+${p.ev_pct}%</td>
+                            <td>${p.recommended_stake_pct}%</td>
+                        </tr>`).join('')}
+                    </tbody></table>`;
+            } else {
+                html += `<div class="empty-state">No +EV sharp picks met the edge threshold in the current feed.</div>`;
+            }
+
+            if (warnings.length) {
+                html += `<div style="margin-top:10px; font-size:11px; color:var(--amber);">Warnings: ${warnings.map(escapeHtml).join(' | ')}</div>`;
+            }
+            html += `</div>`;
+            out.innerHTML = html;
+        } catch (e) {
+            out.innerHTML = `<div class="empty-state" style="color:var(--red)">Sharp scan failed: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '⚡ Sharp Scan';
+        }
+    });
+}
+
+if ($('#btnTrainML')) {
+    $('#btnTrainML').addEventListener('click', async () => {
+        const btn = $('#btnTrainML');
+        const statusBox = $('#mlTrainStatus');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Training ML...';
+        try {
+            const div = $('#btDivision').value;
+            const seas = parseInt($('#btSeasons').value || '2', 10);
+            const res = await fetch('/api/ml/train', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ divisions: [div, 'E0', 'SP1', 'D1'].filter((v, i, a) => a.indexOf(v) === i), seasons: seas }),
+            });
+            if (!res.ok) throw new Error('ML training failed');
+            const data = await res.json();
+            const m = data.metrics || {};
+            if (m.status === 'ok') {
+                statusBox.innerHTML = `<div class="quant-section-card" style="margin-bottom:12px;">
+                    <strong>🤖 ML Ensemble Trained (${escapeHtml(m.model_type)}):</strong>
+                    Train ${m.n_train} / Val ${m.n_val} matches &middot;
+                    Val Accuracy: <strong>${m.val_accuracy_pct}%</strong> &middot;
+                    Brier: <strong>${m.val_brier_score}</strong> &middot;
+                    LogLoss: <strong>${m.val_log_loss}</strong>
+                </div>`;
+                showToast('ML Ensemble trained and active in Quant Intel!', 'success');
+            } else {
+                statusBox.innerHTML = `<div class="quant-section-card" style="margin-bottom:12px;">ML Status: ${escapeHtml(m.status || 'unknown')}</div>`;
+            }
+        } catch (e) {
+            statusBox.innerHTML = `<div class="quant-section-card" style="color:var(--red); margin-bottom:12px;">ML Train Failed: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '🤖 Train ML Ensemble';
+        }
+    });
+}
+    $('#btnRunBacktest').addEventListener('click', async () => {
+        const btn = $('#btnRunBacktest');
+        const out = $('#backtestOutput');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Running Backtest...';
+        try {
+            const div = $('#btDivision').value;
+            const seas = $('#btSeasons').value;
+            const edge = $('#btMinEdge').value || '2.0';
+            const res = await fetch(`/api/fduk/backtest?division=${encodeURIComponent(div)}&seasons=${encodeURIComponent(seas)}&min_edge_pct=${encodeURIComponent(edge)}`);
+            if (!res.ok) throw new Error('Backtest failed');
+            const data = await res.json();
+            const r = data.report || {};
+            if (r.status !== 'ok') {
+                out.innerHTML = `<div class="empty-state">Backtest status: ${escapeHtml(r.status || 'no_data')}</div>`;
+                return;
+            }
+            const eq = r.equity_curve || [];
+            let svgHtml = '';
+            if (eq.length > 1) {
+                const minV = Math.min(...eq);
+                const maxV = Math.max(...eq);
+                const span = Math.max(1, maxV - minV);
+                const pts = eq.map((v, i) => {
+                    const x = (i / (eq.length - 1)) * 780 + 10;
+                    const y = 170 - ((v - minV) / span) * 150;
+                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                }).join(' ');
+                svgHtml = `
+                    <div class="quant-section-card">
+                        <h3 style="margin:0 0 10px 0; font-size:15px;">Equity Curve (Start: $1,000 &rarr; End: $${r.ending_bankroll})</h3>
+                        <svg viewBox="0 0 800 185" style="width:100%; height:185px; background:var(--panel-alt); border-radius:6px;">
+                            <polyline fill="none" stroke="var(--cyan)" stroke-width="2.5" points="${pts}" />
+                        </svg>
+                    </div>`;
+            }
+            const bets = r.sample_bets || [];
+            out.innerHTML = `
+                <div class="quant-kpi-grid">
+                    <div class="quant-kpi"><div class="quant-kpi-label">Evaluated</div><div class="quant-kpi-val">${r.n_evaluated}</div></div>
+                    <div class="quant-kpi"><div class="quant-kpi-label">Bets / Wins</div><div class="quant-kpi-val">${r.bets_taken} / ${r.wins} (${r.hit_rate_pct}%)</div></div>
+                    <div class="quant-kpi"><div class="quant-kpi-label">ROI %</div><div class="quant-kpi-val" style="color:${r.roi_pct >= 0 ? 'var(--cyan)' : 'var(--red)'}">${r.roi_pct >= 0 ? '+' : ''}${r.roi_pct}%</div></div>
+                    <div class="quant-kpi"><div class="quant-kpi-label">Brier / LogLoss</div><div class="quant-kpi-val">${r.brier_score} / ${r.log_loss}</div></div>
+                </div>
+                ${svgHtml}
+                ${bets.length ? `
+                <div class="quant-section-card">
+                    <h3 style="margin:0 0 10px 0; font-size:15px;">Recent Backtest Bets</h3>
+                    <table class="quant-table">
+                        <thead><tr><th>Date</th><th>Match</th><th>Pick</th><th>Prob</th><th>Odds</th><th>Edge</th><th>Result</th><th>Bankroll</th></tr></thead>
+                        <tbody>
+                            ${bets.slice().reverse().map(b => `
+                                <tr>
+                                    <td>${escapeHtml(b.date)}</td>
+                                    <td>${escapeHtml(b.match)}</td>
+                                    <td><strong>${escapeHtml(b.pick)}</strong></td>
+                                    <td>${(b.model_prob * 100).toFixed(1)}%</td>
+                                    <td>${b.odds}</td>
+                                    <td>+${b.edge_pts}%</td>
+                                    <td style="color:${b.won ? 'var(--cyan)' : 'var(--red)'}">${b.won ? 'WON' : 'LOST'} (${escapeHtml(b.actual)})</td>
+                                    <td>$${b.bankroll}</td>
+                                </tr>`).join('')}
+                        </tbody>
+                    </table>
+                </div>` : ''}`;
+        } catch (e) {
+            out.innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '📈 Run Backtest';
+        }
+    });
 

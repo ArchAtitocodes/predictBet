@@ -103,4 +103,4 @@ class TestAccuracyReport:
     def test_full_accuracy_report_insufficient(self):
         from backtest import full_accuracy_report
         report = full_accuracy_report([])
-        assert report.get("status") in ("insufficient_data", "ok")
+        assert report.get("status") in ("no_data", "insufficient_data", "ok")

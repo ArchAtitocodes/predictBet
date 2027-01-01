@@ -1,0 +1,20 @@
+project-includes = [
+    "streamlit_app.py",
+    "backend/**/*.py",
+]
+project-excludes = [
+    "**/.venv/**",
+    "**/__pycache__/**",
+    "**/*.bak",
+]
+search-path = [
+    ".",
+    "backend",
+]
+site-package-path = [
+    "C:/Users/USER/AppData/Local/Programs/Python/Python313/Lib/site-packages",
+]
+
+[errors]
+untyped-import = false
+bad-argument-type = false

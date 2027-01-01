@@ -43,8 +43,14 @@ try:
 except ImportError:
     binomtest = None
 
-from scraper import devig_1x2
-from intelligence import PredictionLedger
+try:
+    from backend.scraper import devig_1x2
+except Exception:
+    from scraper import devig_1x2
+try:
+    from backend.intelligence import PredictionLedger
+except Exception:
+    from intelligence import PredictionLedger
 
 RISK_NOTE = (
     "Past accuracy, even statistically significant past accuracy, does not "
@@ -317,9 +323,9 @@ def significance_vs_market(bets: list[SettledBet]) -> dict:
 
     wins = sum(1 for b in usable if b.won())
     n = len(usable)
-    expected_p = sum(b.market_implied_prob() for b in usable) / n
+    expected_p = sum(p for b in usable if (p := b.market_implied_prob()) is not None) / n
 
-    result = {
+    result: dict[str, object] = {
         "n": n,
         "observed_hit_rate_pct": round(100 * wins / n, 2),
         "market_implied_hit_rate_pct": round(100 * expected_p, 2),
@@ -356,11 +362,14 @@ def closing_line_value(bets: list[SettledBet]) -> dict:
     clv_pcts = []
     beat_close = 0
     for b in usable:
+        closing = b.closing_odds
+        if closing is None or closing <= 0:
+            continue
         implied_taken = 1 / b.odds_taken
-        implied_close = 1 / b.closing_odds
+        implied_close = 1 / closing
         clv_pct = 100 * (implied_close - implied_taken) / implied_taken
         clv_pcts.append(clv_pct)
-        if b.odds_taken > b.closing_odds:  # got better (higher) odds than the close
+        if b.odds_taken > closing:  # got better (higher) odds than the close
             beat_close += 1
 
     return {
@@ -391,7 +400,7 @@ def baseline_comparisons(bets: list[SettledBet]) -> dict:
     favorite_bets = []
     for b in usable:
         probs = {"H": b.market_prob_home, "D": b.market_prob_draw, "A": b.market_prob_away}
-        favorite_outcome = max(probs, key=probs.get)
+        favorite_outcome = max(probs, key=lambda k: probs[k] or 0.0)
         favorite_bets.append(SettledBet(
             date=b.date, home_team=b.home_team, away_team=b.away_team,
             outcome_backed=favorite_outcome, model_prob=probs[favorite_outcome],
@@ -415,11 +424,24 @@ def baseline_comparisons(bets: list[SettledBet]) -> dict:
 # ---------------------------------------------------------------------------
 
 def full_accuracy_report(bets: list[SettledBet]) -> dict:
+    hr = hit_rate(bets)
+    bl = brier_and_log_loss(bets)
+    roi = flat_stake_roi(bets)
+    if not bets:
+        status = "no_data"
+    elif len(bets) < 20:
+        status = "insufficient_data"
+    else:
+        status = "ok"
     return {
-        "hit_rate": hit_rate(bets),
-        "brier_and_log_loss": brier_and_log_loss(bets),
+        "status": status,
+        "n_bets": len(bets),
+        "avg_roi": roi.get("roi_pct", 0.0),
+        "brier_score": bl.get("brier_score"),
+        "hit_rate": hr,
+        "brier_and_log_loss": bl,
         "calibration_by_bucket": calibration_by_bucket(bets),
-        "flat_stake_roi": flat_stake_roi(bets),
+        "flat_stake_roi": roi,
         "capped_kelly_simulation": capped_kelly_bankroll_simulation(bets),
         "significance_vs_market": significance_vs_market(bets),
         "closing_line_value": closing_line_value(bets),

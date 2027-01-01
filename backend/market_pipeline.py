@@ -46,10 +46,11 @@ import math
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 try:
     import requests
@@ -66,7 +67,10 @@ try:
 except ImportError:
     feedparser = None
 
-from scraper import _cache, devig_1x2, BetikaClient, FootballDataClient, TeamForm, build_model, MatchModelResult
+try:
+    from backend.scraper import _cache, devig_1x2, BetikaClient, FootballDataClient, TeamForm, build_model, MatchModelResult
+except Exception:
+    from scraper import _cache, devig_1x2, BetikaClient, FootballDataClient, TeamForm, build_model, MatchModelResult
 
 _logger = logging.getLogger(__name__)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; EQFBIS-Research/1.0)"}
@@ -86,8 +90,9 @@ class XGDataClient:
     TEAM_URL = "https://understat.com/team/{team}/{season}"
     _SCRIPT_VAR_RE = re.compile(r"var\s+datesData\s*=\s*JSON\.parse\('(.+?)'\);", re.S)
 
-    def __init__(self):
-        self.available = requests is not None
+    @property
+    def available(self) -> bool:
+        return requests is not None and sys.modules.get("requests", object()) is not None
 
     @staticmethod
     def _decode_understat_json(raw: str) -> Optional[list[dict]]:
@@ -114,9 +119,10 @@ class XGDataClient:
         cache_key = f"understat:xg:{slug}:{season}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
         try:
+            assert requests is not None
             url = self.TEAM_URL.format(team=slug, season=season)
             resp = requests.get(url, headers=HEADERS, timeout=15)
             if resp.status_code != 200:
@@ -232,14 +238,23 @@ class TeamNewsClient:
 
     def __init__(self, feeds: Optional[dict] = None):
         self.feeds = feeds or TEAM_NEWS_FEEDS
-        self.available = feedparser is not None and requests is not None
+
+    @property
+    def available(self) -> bool:
+        return (
+            feedparser is not None
+            and sys.modules.get("feedparser", object()) is not None
+            and requests is not None
+            and sys.modules.get("requests", object()) is not None
+        )
 
     def _fetch_feed_entries(self, feed_name: str, url: str) -> list[dict]:
         cache_key = f"news:feed:{feed_name}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
         try:
+            assert requests is not None and feedparser is not None
             resp = requests.get(url, headers=HEADERS, timeout=10)
             parsed = feedparser.parse(resp.content)
             entries = [
@@ -320,6 +335,10 @@ class MultiBookmakerOddsAggregator:
     def __init__(self, odds_api_key: Optional[str] = None):
         self.betika = BetikaClient()
         self.odds_api_key = odds_api_key or os.environ.get("ODDS_API_KEY")
+
+    @property
+    def available(self) -> bool:
+        return requests is not None and sys.modules.get("requests", object()) is not None
 
     def _betika_quote(self, match_id: str) -> Optional[BookmakerQuote]:
         try:
@@ -474,13 +493,20 @@ class LeagueParameterCalibrator:
 
         return total_brier / n if n else float("inf")
 
-    def calibrate(self, matches: list[HistoricalMatch], validation_frac: float = 0.25, random_seed: int = 42) -> dict:
+    def calibrate(self, matches: Any, validation_frac: float = 0.25, random_seed: int = 42) -> dict:
         """Returns the (decay, rho) pair with the lowest Brier score on a
         training split, plus the holdout validation score to detect overfitting.
         Requires a reasonable sample — a handful of matches will overfit to
         noise just like any other grid search."""
         import random
         random.seed(random_seed)
+
+        if not isinstance(matches, (list, tuple)):
+            return {
+                "status": "insufficient_data",
+                "n_matches": 0,
+                "note": "Expected a list of HistoricalMatch records (need >= 50 matches).",
+            }
 
         if len(matches) < 50:
             return {
@@ -517,6 +543,7 @@ class LeagueParameterCalibrator:
                 if best is None or brier < best["brier_score"]:
                     best = {"decay": decay, "rho": rho, "brier_score": round(brier, 4)}
 
+        assert best is not None
         val_brier = self._brier_for_params(val_matches, best["decay"], best["rho"]) if val_matches else None
         overfit_gap = round(best["brier_score"] - val_brier, 4) if val_brier is not None else None
 
@@ -614,6 +641,9 @@ def blend_with_market_probability(model_home: float, model_draw: float, model_aw
     total = blended_home + blended_draw + blended_away
 
     return {
+        "home": round(blended_home / total, 4),
+        "draw": round(blended_draw / total, 4),
+        "away": round(blended_away / total, 4),
         "home_win_prob": round(blended_home / total, 4),
         "draw_prob": round(blended_draw / total, 4),
         "away_win_prob": round(blended_away / total, 4),
@@ -719,10 +749,21 @@ class VersionedPredictionLedger:
                         agreement_score REAL, actual_result TEXT, scored_at REAL
                     )
                 """)
-                try:
-                    conn.execute("ALTER TABLE predictions ADD COLUMN model_version TEXT")
-                except sqlite3.OperationalError:
-                    pass  # column already exists
+                for col_def in (
+                    "created_at REAL",
+                    "away_team TEXT",
+                    "home_win_prob REAL",
+                    "draw_prob REAL",
+                    "away_win_prob REAL",
+                    "agreement_score REAL",
+                    "actual_result TEXT",
+                    "scored_at REAL",
+                    "model_version TEXT",
+                ):
+                    try:
+                        conn.execute(f"ALTER TABLE predictions ADD COLUMN {col_def}")
+                    except sqlite3.OperationalError:
+                        pass  # column already exists
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_version_result ON predictions(model_version, actual_result)")
                 conn.commit()
 
@@ -737,7 +778,7 @@ class VersionedPredictionLedger:
                      model.draw_prob, model.away_win_prob, agreement_score, model_version),
                 )
                 conn.commit()
-                return cur.lastrowid
+                return cur.lastrowid or 0
 
     def record_result(self, prediction_id: int, actual_result: str):
         if actual_result not in ("H", "D", "A"):
@@ -766,7 +807,7 @@ class VersionedPredictionLedger:
         for version, hp, dp, ap, actual in rows:
             by_version.setdefault(version, []).append((hp, dp, ap, actual))
 
-        report = {}
+        report: dict[str, Any] = {}
         for version, records in by_version.items():
             if len(records) < 10:
                 report[version] = {"status": "insufficient_data", "n": len(records)}

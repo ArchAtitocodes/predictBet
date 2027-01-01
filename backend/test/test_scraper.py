@@ -299,10 +299,16 @@ class TestJSONLinkScraper:
 
 class TestSafeUnpickler:
     def test_rejects_os_system(self):
+        import io
+        import os
         import pickle
         from ml_pipeline import _SafeModelUnpickler
-        import io
-        payload = pickle.dumps({"model": "os.system('echo hacked')", "version": "1"})
+
+        class EvilPayload:
+            def __reduce__(self):
+                return (os.system, ("echo hacked",))
+
+        payload = pickle.dumps({"model": EvilPayload(), "version": "1"})
         with pytest.raises(Exception):
             _SafeModelUnpickler(io.BytesIO(payload)).load()
 

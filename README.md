@@ -1,12 +1,12 @@
 # PredictBet — Elite Quantitative Football Betting Intelligence System
 
-A professional football betting analytics engine that scrapes real-time team data from multiple sources, builds Poisson GLM models with attack/defense ratings, evaluates multi-market odds, and provides aggressive staking recommendations via the Confidence Tier Engine.
+A professional football betting analytics engine that scrapes real-time team data from multiple sources, builds Poisson GLM models with attack/defense ratings, evaluates multi-market odds, and provides responsible staking recommendations via the Confidence Tier Engine.
 
 ---
 
 ## Features
 
-- **Aggressive Prediction Engine** — Full-Kelly staking capped by confidence tier (`LOCK`, `STRONG`, `VALUE`, `LEAN`).
+- **Responsible Prediction Engine** — Kelly staking hard-capped at 2% for `LOCK`/`STRONG`/`VALUE`, 1% for `LEAN`, and 0% for `NO_BET`.
 - **Multi-Market Analysis** — Over/Under 1.5/3.5, Double Chance, Team Totals, Correct Score matrices.
 - **Live Data Scraping** — Betika API, ESPN API (team form, league averages, head-to-head), football-data.org
 - **Poisson GLM Modeling** — scipy MLE attack/defense optimizer, recency-weighted decay, Bayesian shrinkage
@@ -124,7 +124,7 @@ backend/frontend/         — Vanilla HTML/CSS/JS dashboard
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/` | Dashboard UI |
-| GET | `/api/predictions` | Aggressive auto-prediction feed |
+| GET | `/api/predictions` | Auto-prediction feed |
 | GET | `/api/h2h` | Head-to-head historical data |
 | GET | `/api/form` | Form momentum and PPG trajectory |
 | GET | `/api/scrape` | Build model by team IDs |

@@ -4,6 +4,7 @@ fair (de-vigged) probabilities, and compares them against a model's true
 probability to compute edge and expected value.
 """
 
+import math
 from dataclasses import dataclass
 from config import EFFICIENCY_THRESHOLDS
 
@@ -22,13 +23,41 @@ def overround(decimal_odds_list: list[float]) -> float:
 def devig_proportional(decimal_odds_list: list[float]) -> list[float]:
     """
     Proportional (multiplicative) de-vig: scales each implied probability
-    down by the market overround. Simple and standard; does not correct
-    for favorite-longshot bias the way Shin's method does, which is worth
-    noting explicitly rather than silently.
+    down by the market overround.
     """
     implied = [implied_probability(o) for o in decimal_odds_list]
     total = sum(implied)
     return [p / total for p in implied]
+
+
+def devig_shin(decimal_odds_list: list[float]) -> list[float]:
+    """
+    Shin's method de-vigging: solves for the insider-trading parameter z
+    to remove bookmaker margin while correcting favorite-longshot bias.
+    """
+    q = [implied_probability(o) for o in decimal_odds_list]
+    s = sum(q)
+    if s <= 1.0 + 1e-12:
+        return [qi / s for qi in q]
+
+    def _sum_shin(z: float) -> float:
+        denom = 2.0 * (1.0 - z)
+        if denom <= 0:
+            return float("inf")
+        return sum((math.sqrt(z * z + 4.0 * (1.0 - z) * (qi * qi) / s) - z) / denom for qi in q)
+
+    lo, hi = 0.0, 0.999
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if _sum_shin(mid) > 1.0:
+            lo = mid
+        else:
+            hi = mid
+    z = 0.5 * (lo + hi)
+    denom = 2.0 * (1.0 - z)
+    probs = [(math.sqrt(z * z + 4.0 * (1.0 - z) * (qi * qi) / s) - z) / denom for qi in q]
+    total = sum(probs) or 1.0
+    return [p / total for p in probs]
 
 
 @dataclass

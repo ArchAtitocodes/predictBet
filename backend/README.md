@@ -1,12 +1,12 @@
 # PredictBet — Elite Quantitative Football Betting Intelligence System
 
-A professional football betting analytics engine that scrapes real-time team data from multiple sources, builds Poisson GLM models with attack/defense ratings, evaluates multi-market odds, and provides aggressive staking recommendations via the Confidence Tier Engine.
+A professional football betting analytics engine that scrapes real-time team data from multiple sources, builds Poisson GLM models with attack/defense ratings, evaluates multi-market odds, and provides responsible staking recommendations via the Confidence Tier Engine.
 
 ---
 
 ## Features
 
-- **Aggressive Prediction Engine** — Full-Kelly staking capped by confidence tier (`LOCK`, `STRONG`, `VALUE`, `LEAN`).
+- **Responsible Prediction Engine** — Kelly staking hard-capped at 2% for `LOCK`/`STRONG`/`VALUE`, 1% for `LEAN`, and 0% for `NO_BET`.
 - **Multi-Market Analysis** — Over/Under 1.5/3.5, Double Chance, Team Totals, Correct Score matrices.
 - **Live Data Scraping** — Betika API, ESPN API (team form, league averages, head-to-head), football-data.org
 - **Poisson GLM Modeling** — scipy MLE attack/defense optimizer, recency-weighted decay, Bayesian shrinkage
@@ -124,7 +124,7 @@ backend/frontend/         — Vanilla HTML/CSS/JS dashboard
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/` | Dashboard UI |
-| GET | `/api/predictions` | Aggressive auto-prediction feed |
+| GET | `/api/predictions` | Auto-prediction feed |
 | GET | `/api/h2h` | Head-to-head historical data |
 | GET | `/api/form` | Form momentum and PPG trajectory |
 | GET | `/api/scrape` | Build model by team IDs |
@@ -242,16 +242,16 @@ Where `n = min(home_sample_size, away_sample_size)`. Capped at 75 — never reac
 
 ---
 
-## Confidence Tier & Aggressive Staking (`intelligence.py`)
+## Confidence Tier & Responsible Staking (`intelligence.py`)
 
 The system maps Confidence Scores + Market Edges into actionable tiers:
-1. **`LOCK`**: Highly confident model, massive edge, zero data flags. Recommended stake up to 10% (Full-Kelly).
-2. **`STRONG`**: Solid model agreement, clear edge. Recommended stake up to 5%.
+1. **`LOCK`**: Highly confident model, massive edge, zero data flags. Recommended stake up to 2%.
+2. **`STRONG`**: Solid model agreement, clear edge. Recommended stake up to 2%.
 3. **`VALUE`**: Lower confidence or marginal edge, but statistically positive expectation. Recommended stake up to 2%.
 4. **`LEAN`**: No edge or model disagreement. Recommended stake: 0%.
 5. **`NO_BET`**: Missing data or negative expectation.
 
-`AggressiveStakeEngine` computes these stakes dynamically to maximize ROI.
+`AggressiveStakeEngine` computes Kelly stakes dynamically, but hard-caps `LOCK`/`STRONG`/`VALUE` at 2% and `LEAN` at 1%.
 
 ---
 

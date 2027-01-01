@@ -85,23 +85,42 @@ from urllib.parse import urlencode, parse_qs, urlparse
 # ---------------------------------------------------------------------------
 # Fault Tolerance Integration
 # ---------------------------------------------------------------------------
-from fault_tolerance import (
-    retry,
-    RetryConfig,
-    CircuitBreaker,
-    CircuitBreakerOpenError,
-    TTLCache,
-    DataSourceManager,
-    DataProvider,
-    validate_odds_record,
-    validate_batch,
-    IndexedDataStore,
-    safe_ui,
-    render_data_freshness_badge,
-    AllProvidersFailedError,
-    DataValidationError,
-    OddsRecord,
-)
+try:
+    from backend.fault_tolerance import (
+        retry,
+        RetryConfig,
+        CircuitBreaker,
+        CircuitBreakerOpenError,
+        TTLCache,
+        DataSourceManager,
+        DataProvider,
+        validate_odds_record,
+        validate_batch,
+        IndexedDataStore,
+        safe_ui,
+        render_data_freshness_badge,
+        AllProvidersFailedError,
+        DataValidationError,
+        OddsRecord,
+    )
+except Exception:
+    from fault_tolerance import (
+        retry,
+        RetryConfig,
+        CircuitBreaker,
+        CircuitBreakerOpenError,
+        TTLCache,
+        DataSourceManager,
+        DataProvider,
+        validate_odds_record,
+        validate_batch,
+        IndexedDataStore,
+        safe_ui,
+        render_data_freshness_badge,
+        AllProvidersFailedError,
+        DataValidationError,
+        OddsRecord,
+    )
 
 _ft_logger = logging.getLogger("deep_scraper.fault_tolerance")
 if not _ft_logger.handlers:
@@ -144,75 +163,48 @@ try:
 except ImportError:
     BeautifulSoup = None
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None
+# Heavy / slow optional libraries are lazy-loaded on demand so importing
+# deep_scraper never blocks startup or hangs in headless/sandboxed environments.
+sync_playwright = None
+webdriver = None
+ChromeOptions = None
+soccerdata = None
+statsbombpy = None
+understat = None
+yf = None
+pl = None
+janitor = None
+ge = None
+pa = None
+sm = None
+smf = None
+sklearn = None
+StandardScaler = None
+PoissonRegressor = None
+xgb = None
+lgb = None
+cb = None
+pm = None
+socceraction = None
+mplsoccer = None
+kloppy = None
+jax = None
+jnp = None
+plotly = None
+go = None
+px = None
+plt = None
 
-try:
-    from selenium import webdriver
-    from selenium.webdriver.chrome.options import Options as ChromeOptions
-except ImportError:
-    webdriver = None
-
-try:
-    import soccerdata
-except ImportError:
-    soccerdata = None
-
-try:
-    import statsbombpy
-except ImportError:
-    statsbombpy = None
-
-try:
-    import understat
-except ImportError:
-    understat = None
-
-try:
-    import yfinance as yf
-except ImportError:
-    yf = None
-
-# Data Cleaning & Validation
 try:
     import pandas as pd
 except ImportError:
     pd = None
 
 try:
-    import subprocess
-    import sys
-    _pl_check = subprocess.run([sys.executable, "-c", "import polars"], capture_output=True, timeout=2)
-    if _pl_check.returncode == 0:
-        import polars as pl
-    else:
-        pl = None
-except Exception:
-    pl = None
-
-try:
     import numpy as np
 except ImportError:
     np = None
 
-try:
-    import janitor
-except ImportError:
-    janitor = None
-
-try:
-    import great_expectations as ge
-except ImportError:
-    ge = None
-
-try:
-    import pandera as pa
-except ImportError:
-    pa = None
-
-# Analysis & Modeling
 try:
     import scipy
     from scipy.stats import poisson
@@ -222,81 +214,13 @@ except ImportError:
     poisson = None
     minimize = None
 
-try:
-    import statsmodels.api as sm
-    import statsmodels.formula.api as smf
-except ImportError:
-    sm = None
-    smf = None
 
-try:
-    import sklearn
-    from sklearn.preprocessing import StandardScaler
-    from sklearn.linear_model import PoissonRegressor
-except ImportError:
-    sklearn = None
-    StandardScaler = None
-    PoissonRegressor = None
-
-try:
-    import xgboost as xgb
-except ImportError:
-    xgb = None
-
-try:
-    import lightgbm as lgb
-except ImportError:
-    lgb = None
-
-try:
-    import catboost as cb
-except ImportError:
-    cb = None
-
-try:
-    import pymc as pm
-except ImportError:
-    pm = None
-
-# Football Analytics & Simulation
-try:
-    import socceraction
-except ImportError:
-    socceraction = None
-
-try:
-    import mplsoccer
-except ImportError:
-    mplsoccer = None
-
-try:
-    import kloppy
-except ImportError:
-    kloppy = None
-
-try:
-    import jax
-    import jax.numpy as jnp
-except ImportError:
-    jax = None
-    jnp = None
-
-# Visualization
-try:
-    import plotly
-    import plotly.graph_objects as go
-    import plotly.express as px
-except ImportError:
-    plotly = None
-    go = None
-    px = None
-
-try:
-    import matplotlib
-    import matplotlib.pyplot as plt
-    matplotlib.use('Agg')
-except ImportError:
-    plt = None
+def _lazy_import(module_name: str):
+    """Import an optional heavy module on demand without blocking module load."""
+    try:
+        return __import__(module_name)
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -566,7 +490,7 @@ def validate_and_clean_match_data(form: TeamForm) -> TeamForm:
         # 4. Use PyJanitor clean names if janitor is installed
         try:
             if hasattr(df, "clean_names"):
-                df = df.clean_names()
+                df = df.clean_names()  # type: ignore[not-callable]
         except Exception:
             pass
 
@@ -603,10 +527,10 @@ class MatchModelResult:
     under_2_5_prob: float
     btts_yes_prob: float
     btts_no_prob: float
-    expected_home_goals: float
-    expected_away_goals: float
-    sample_size_home: int
-    sample_size_away: int
+    expected_home_goals: float = 1.0
+    expected_away_goals: float = 1.0
+    sample_size_home: int = 0
+    sample_size_away: int = 0
     elo_home: Optional[float] = None
     elo_away: Optional[float] = None
     dixon_coles_applied: bool = False
@@ -657,12 +581,13 @@ class BetikaClient:
 
     def _get(self, path: str, params: Optional[dict] = None) -> dict:
         """HTTP GET with circuit breaker + retry via fault_tolerance."""
-        if not self.available:
+        if not self.available or requests is None:
             raise RuntimeError("'requests' package is not installed.")
         url = f"{self.BASE_URL}{path}"
 
         @retry(_retry_standard)
         def _do_request():
+            assert requests is not None
             resp = requests.get(url, headers=self.HEADERS, params=params, timeout=15)
             resp.raise_for_status()
             return resp.json()
@@ -674,7 +599,7 @@ class BetikaClient:
         cache_key = f"betika:matches:p{page}:l{limit}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
         data = self._get("/matches", params={"page": page, "limit": limit})
         matches = data.get("data", [])
@@ -687,7 +612,7 @@ class BetikaClient:
         cache_key = "betika:matches:all"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
         all_matches = []
         page = 1
@@ -711,7 +636,7 @@ class BetikaClient:
         cache_key = "betika:matches:live"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
         try:
             data = self._get("/matches", params={"status": "live", "limit": 100})
@@ -730,7 +655,7 @@ class BetikaClient:
         cache_key = f"betika:search:{query.lower()}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
         import difflib
         query_lower = query.lower()
@@ -783,7 +708,7 @@ class BetikaClient:
         cache_key = "betika:competitions"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
         try:
             data = self._get("/sports")
@@ -863,13 +788,14 @@ class ESPNScraperClient:
         self._cb = _cb_espn
 
     def search_team(self, query: str) -> list[dict]:
-        if not self.available:
+        if not self.available or requests is None:
             return []
         url = "https://site.web.api.espn.com/apis/search/v2"
         params = {"query": query, "limit": 20, "type": "team"}
         try:
             @retry(_retry_fast)
             def _do():
+                assert requests is not None
                 return requests.get(url, params=params, headers=self.headers, timeout=10)
             r = self._cb.call(_do)
             if r.status_code != 200:
@@ -904,7 +830,7 @@ class ESPNScraperClient:
 
         current_year = datetime.now().year
         all_completed_events = []
-        team_name = str(team_id)
+        team_name = team_id
 
         for offset in [0, -1, -2]:
             season_year = current_year + offset
@@ -912,6 +838,7 @@ class ESPNScraperClient:
                    f"{league_slug}/teams/{team_id}/schedule")
             params = {"season": str(season_year)}
             try:
+                assert requests is not None
                 r = requests.get(url, params=params, headers=self.headers, timeout=10)
                 if r.status_code != 200:
                     continue
@@ -956,7 +883,7 @@ class ESPNScraperClient:
 
         scored, conceded = [], []
         for ev in recent:
-            if str(ev["home_id"]) == str(team_id):
+            if str(ev["home_id"]) == team_id:
                 scored.append(ev["home_score"])
                 conceded.append(ev["away_score"])
             else:
@@ -971,7 +898,7 @@ class ESPNScraperClient:
         )
 
     def fetch_league_averages(self, league_slug: str) -> tuple[float, float]:
-        if not self.available:
+        if not self.available or requests is None:
             return (1.45, 1.15)
 
         for season_year in [2026, 2025, 2024]:
@@ -1015,7 +942,7 @@ class ESPNScraperClient:
 
     def fetch_market_odds(self, home_id: str, away_id: str,
                           league_slug: str) -> tuple[Optional[float], Optional[float], Optional[float]]:
-        if not self.available:
+        if not self.available or requests is None:
             return (None, None, None)
 
         url = (f"https://site.api.espn.com/apis/site/v2/sports/soccer/"
@@ -1039,8 +966,8 @@ class ESPNScraperClient:
                 c_away = (competitors[1] if competitors[0].get("homeAway") == "home"
                           else competitors[0])
 
-                if (str(c_home.get("id")) == str(home_id) and
-                        str(c_away.get("id")) == str(away_id)):
+                if (str(c_home.get("id")) == home_id and
+                        str(c_away.get("id")) == away_id):
                     odds_list = comp.get("odds", [])
                     if not odds_list:
                         continue
@@ -1114,6 +1041,7 @@ class FootballDataClient:
 
         @retry(_retry_patient)
         def _do_request():
+            assert requests is not None
             resp = requests.get(full_url, headers=headers, params=params, timeout=15)
             resp.raise_for_status()
             return resp.json()
@@ -1178,6 +1106,8 @@ class FootballDataClient:
 # ---------------------------------------------------------------------------
 
 def poisson_pmf(k: int, lam: float) -> float:
+    if k < 0:
+        return 0.0
     if lam <= 0:
         return 1.0 if k == 0 else 0.0
     return (lam ** k) * math.exp(-lam) / math.factorial(k)
@@ -1323,15 +1253,51 @@ def build_model(home: TeamForm, away: TeamForm,
 
 def devig_1x2(odds_home: float, odds_draw: float,
                odds_away: float) -> tuple[float, float, float]:
+    if not all(o is not None and math.isfinite(o) and o > 1.0 for o in (odds_home, odds_draw, odds_away)):
+        raise ValueError("All 1X2 decimal odds must be finite and greater than 1.0")
     raw = [1 / odds_home, 1 / odds_draw, 1 / odds_away]
     overround = sum(raw)
-    return tuple(r / overround for r in raw)
+    return (raw[0] / overround, raw[1] / overround, raw[2] / overround)
+
+
+def devig_shin_1x2(odds_home: float, odds_draw: float,
+                   odds_away: float) -> tuple[float, float, float]:
+    """Shin's method de-vigging for 1X2 odds (corrects favorite-longshot bias)."""
+    if not all(o is not None and math.isfinite(o) and o > 1.0 for o in (odds_home, odds_draw, odds_away)):
+        raise ValueError("All 1X2 decimal odds must be finite and greater than 1.0")
+    q = [1.0 / odds_home, 1.0 / odds_draw, 1.0 / odds_away]
+    s = sum(q)
+    if s <= 1.0 + 1e-12:
+        return (q[0] / s, q[1] / s, q[2] / s)
+
+    def _sum_shin(z: float) -> float:
+        denom = 2.0 * (1.0 - z)
+        if denom <= 0:
+            return float("inf")
+        return sum((math.sqrt(z * z + 4.0 * (1.0 - z) * (qi * qi) / s) - z) / denom for qi in q)
+
+    lo, hi = 0.0, 0.999
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if _sum_shin(mid) > 1.0:
+            lo = mid
+        else:
+            hi = mid
+    z = 0.5 * (lo + hi)
+    denom = 2.0 * (1.0 - z)
+    probs = [(math.sqrt(z * z + 4.0 * (1.0 - z) * (qi * qi) / s) - z) / denom for qi in q]
+    total = sum(probs) or 1.0
+    return (probs[0] / total, probs[1] / total, probs[2] / total)
 
 
 def compare_to_market(model: MatchModelResult,
                       odds_home: float, odds_draw: float,
-                      odds_away: float) -> dict:
+                      odds_away: float) -> Optional[dict]:
+    if not all(o is not None and math.isfinite(o) and o > 1.0 for o in (odds_home, odds_draw, odds_away)):
+        return None
     market_home, market_draw, market_away = devig_1x2(
+        odds_home, odds_draw, odds_away)
+    shin_home, shin_draw, shin_away = devig_shin_1x2(
         odds_home, odds_draw, odds_away)
     overround_pct = (1 / odds_home + 1 / odds_draw + 1 / odds_away - 1) * 100
 
@@ -1343,23 +1309,28 @@ def compare_to_market(model: MatchModelResult,
         "home": {
             "model_prob_pct": round(model.home_win_prob * 100, 2),
             "market_implied_pct": round(market_home * 100, 2),
+            "shin_implied_pct": round(shin_home * 100, 2),
             "edge_pct_points": edge(model.home_win_prob, market_home),
+            "shin_edge_pct_points": edge(model.home_win_prob, shin_home),
         },
         "draw": {
             "model_prob_pct": round(model.draw_prob * 100, 2),
             "market_implied_pct": round(market_draw * 100, 2),
+            "shin_implied_pct": round(shin_draw * 100, 2),
             "edge_pct_points": edge(model.draw_prob, market_draw),
+            "shin_edge_pct_points": edge(model.draw_prob, shin_draw),
         },
         "away": {
             "model_prob_pct": round(model.away_win_prob * 100, 2),
             "market_implied_pct": round(market_away * 100, 2),
+            "shin_implied_pct": round(shin_away * 100, 2),
             "edge_pct_points": edge(model.away_win_prob, market_away),
+            "shin_edge_pct_points": edge(model.away_win_prob, shin_away),
         },
         "note": (
-            "Edge is a raw difference between the predictive model "
-            "and de-vigged market odds. A positive edge indicates a model projection "
-            "that deviates from the implied probability. This calculation assumes "
-            "the statistical model captures all relevant information."
+            "Edge is the difference between the predictive model and de-vigged "
+            "market probabilities (both proportional and Shin favorite-longshot-adjusted). "
+            "Positive edge indicates a potential +EV opportunity if the model is calibrated."
         ),
     }
 
@@ -1380,6 +1351,9 @@ TEAM_TICKERS = {
 
 def fetch_team_stock_data(team_name: str) -> Optional[dict]:
     """Fetch team corporation stock price if available using yfinance."""
+    global yf
+    if yf is None:
+        yf = _lazy_import("yfinance")
     if yf is None:
         return None
     name_lower = team_name.lower()
@@ -1440,8 +1414,14 @@ class SeleniumFixtureScraper:
     """Headless Selenium web scraper for loading dynamic odds tables."""
     @staticmethod
     def scrape_odds(url: str) -> Optional[list[dict]]:
+        global webdriver, ChromeOptions
         if webdriver is None:
-            return None
+            try:
+                from selenium import webdriver as _wd
+                from selenium.webdriver.chrome.options import Options as _CO
+                webdriver, ChromeOptions = _wd, _CO
+            except ImportError:
+                return None
         options = ChromeOptions()
         options.add_argument("--headless")
         options.add_argument("--disable-gpu")
@@ -1466,8 +1446,13 @@ class PlaywrightFixtureScraper:
     """Headless Playwright web scraper for loading dynamic odds tables."""
     @staticmethod
     def scrape_odds(url: str) -> Optional[list[dict]]:
+        global sync_playwright
         if sync_playwright is None:
-            return None
+            try:
+                from playwright.sync_api import sync_playwright as _sp
+                sync_playwright = _sp
+            except ImportError:
+                return None
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True)
@@ -1504,6 +1489,9 @@ class AdvancedFootballDataRetriever:
 
     def get_soccerdata_fbref(self, league: str, season: str) -> Optional[Any]:
         """Fetch FBref standings and schedules using soccerdata."""
+        global soccerdata
+        if soccerdata is None:
+            soccerdata = _lazy_import("soccerdata")
         if soccerdata is None:
             return None
         try:
@@ -1514,6 +1502,9 @@ class AdvancedFootballDataRetriever:
 
     def get_statsbomb_free_matches(self) -> Optional[list[dict]]:
         """Fetch statsbomb open dataset matches using statsbombpy."""
+        global statsbombpy
+        if statsbombpy is None:
+            statsbombpy = _lazy_import("statsbombpy")
         if statsbombpy is None:
             return None
         try:
@@ -1524,6 +1515,9 @@ class AdvancedFootballDataRetriever:
 
     def analyze_with_socceraction(self, actions_data: Any) -> Optional[dict]:
         """Analyze match events using socceraction if available."""
+        global socceraction
+        if socceraction is None:
+            socceraction = _lazy_import("socceraction")
         if socceraction is None:
             return None
         try:
@@ -1533,6 +1527,9 @@ class AdvancedFootballDataRetriever:
 
     def parse_tracking_data(self, file_path: str) -> Optional[dict]:
         """Parse tracking or event data using kloppy if available."""
+        global kloppy
+        if kloppy is None:
+            kloppy = _lazy_import("kloppy")
         if kloppy is None:
             return None
         try:
@@ -1542,6 +1539,9 @@ class AdvancedFootballDataRetriever:
 
     def fit_pymc_bayesian_goals(self, home_mean: float, away_mean: float) -> Optional[tuple[float, float]]:
         """Compute Bayesian Poisson goal posteriors using PyMC if available."""
+        global pm
+        if pm is None:
+            pm = _lazy_import("pymc")
         if pm is None:
             return None
         try:
@@ -1559,6 +1559,17 @@ class AdvancedFootballDataRetriever:
 
     def render_mplsoccer_pitch(self, home_team: str, away_team: str) -> Optional[str]:
         """Render tactical pitch visualization using mplsoccer if available."""
+        global mplsoccer, plt
+        if mplsoccer is None:
+            mplsoccer = _lazy_import("mplsoccer")
+        if plt is None:
+            try:
+                import matplotlib
+                import matplotlib.pyplot as _plt
+                matplotlib.use("Agg")
+                plt = _plt
+            except Exception:
+                plt = None
         if mplsoccer is None or plt is None:
             return None
         try:
@@ -1593,7 +1604,7 @@ class OfficialDataScraper:
         cache_key = f"official:fixtures:{comp_code}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
         try:
             client = FootballDataClient()
             today = datetime.now().strftime("%Y-%m-%d")
@@ -1631,13 +1642,14 @@ class OfficialDataScraper:
         cache_key = f"official:table:{slug}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
         try:
             url = (
                 f"https://site.api.espn.com/apis/v2/sports/soccer/"
                 f"{slug}/standings"
             )
             params = {"season": str(datetime.now().year)}
+            assert requests is not None
             r = requests.get(
                 url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=10
             )
@@ -1704,7 +1716,7 @@ class LiveDataScraper:
         cache_key = "live:scores:all"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
         results = []
         try:
             client = BetikaClient()
@@ -1719,6 +1731,7 @@ class LiveDataScraper:
                     "https://site.api.espn.com/apis/site/v2/sports/soccer/"
                     "eng.1/scoreboard"
                 )
+                assert requests is not None
                 r = requests.get(
                     url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10
                 )
@@ -1779,6 +1792,7 @@ class TeamNewsScraper:
             entries = cached if cached is not None else []
             if not entries:
                 try:
+                    assert requests is not None
                     resp = requests.get(url, headers=self.headers, timeout=10)
                     if resp.status_code == 200 and BeautifulSoup:
                         soup = BeautifulSoup(resp.text, "xml")
@@ -1830,7 +1844,7 @@ class BettingOddsScraper:
         if not match_id:
             return {}
         try:
-            data = self.betika.get_match_odds(str(match_id))
+            data = self.betika.get_match_odds(match_id)
             if not data:
                 return {}
             return {
@@ -2021,7 +2035,9 @@ class WikipediaTeamScraper:
             return cached
         
         try:
-            url = self.WIKI_BASE + requests.utils.quote(team_name.replace(" ", "_"))
+            assert requests is not None and BeautifulSoup is not None
+            import urllib.parse
+            url = self.WIKI_BASE + urllib.parse.quote(team_name.replace(" ", "_"))
             resp = requests.get(url, headers=self.headers, timeout=15)
             if resp.status_code != 200:
                 return None
@@ -2074,7 +2090,7 @@ class WikipediaTeamScraper:
         cache_key = f"wiki:search:{query.lower()}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
         
         try:
             url = "https://en.wikipedia.org/w/api.php"
@@ -2086,6 +2102,7 @@ class WikipediaTeamScraper:
                 "format": "json",
                 "srprop": "snippet|titlesnippet",
             }
+            assert requests is not None
             resp = requests.get(url, params=params, headers=self.headers, timeout=10)
             if resp.status_code != 200:
                 return []
@@ -2122,9 +2139,9 @@ class HeadToHeadFetcher:
         cache_key = f"h2h:{team_a_id}:{team_b_id}:{league_slug}"
         cached = _cache.get(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[return-value]
 
-        if not self.espn.available:
+        if not self.espn.available or requests is None:
             return []
 
         from datetime import datetime as _dt
@@ -2164,7 +2181,7 @@ class HeadToHeadFetcher:
                               else competitors[0])
 
                     ids = {str(c_home.get("id")), str(c_away.get("id"))}
-                    if str(team_a_id) in ids and str(team_b_id) in ids:
+                    if team_a_id in ids and team_b_id in ids:
                         try:
                             hs = int(c_home.get("score", {}).get("value", 0))
                             aws = int(c_away.get("score", {}).get("value", 0))
@@ -2380,8 +2397,8 @@ class MultiMarketPredictor:
 
     @staticmethod
     def predict(exp_home: float, exp_away: float,
-                max_goals: int = 8) -> dict:
-        # Build Poisson probability vectors
+                max_goals: int = 8, dixon_coles_rho: float = -0.15) -> dict:
+        # Build Poisson probability vectors with Dixon-Coles low-score correlation
         home_probs = [poisson_pmf(g, exp_home) for g in range(max_goals + 1)]
         away_probs = [poisson_pmf(g, exp_away) for g in range(max_goals + 1)]
 
@@ -2391,11 +2408,22 @@ class MultiMarketPredictor:
         btts = 0.0
         home_o15 = home_o05 = away_o15 = away_o05 = 0.0
         scoreline_probs: dict[str, float] = {}
+        total_mass = 0.0
 
         for hg in range(max_goals + 1):
             for ag in range(max_goals + 1):
-                p = home_probs[hg] * away_probs[ag]
+                tau = dixon_coles_tau(hg, ag, exp_home, exp_away, dixon_coles_rho)
+                p = home_probs[hg] * away_probs[ag] * tau
                 scoreline_probs[f"{hg}-{ag}"] = p
+                total_mass += p
+
+        if total_mass > 0:
+            for k in scoreline_probs:
+                scoreline_probs[k] /= total_mass
+
+        for hg in range(max_goals + 1):
+            for ag in range(max_goals + 1):
+                p = scoreline_probs[f"{hg}-{ag}"]
 
                 # 1X2
                 if hg > ag:
@@ -2489,7 +2517,7 @@ def active_helper_uses():
     """Ensure active usages of optional tools & packages."""
     res = {}
     if _httpx_available and httpx is not None:
-        res["httpx"] = str(httpx.__name__)
+        res["httpx"] = httpx.__name__
     if understat is not None:
         res["understat"] = str(getattr(understat, "__name__", "understat"))
     if janitor is not None:
@@ -2540,14 +2568,6 @@ class JSONSiteDataCleaner:
         s = str(val).strip()
         if not s:
             return None
-        try:
-            f = float(s)
-            if f <= 1.0:
-                return None
-            return round(f, 4)
-        except (ValueError, TypeError):
-            pass
-
         if "/" in s:
             parts = s.split("/")
             if len(parts) == 2:
@@ -2581,7 +2601,13 @@ class JSONSiteDataCleaner:
             except (ValueError, TypeError):
                 return None
 
-        return None
+        try:
+            f = float(s)
+            if f <= 1.0:
+                return None
+            return round(f, 4)
+        except (ValueError, TypeError):
+            return None
 
     @classmethod
     def clean_site_scrape_results(cls, raw_results: list[dict]) -> dict:
@@ -2648,7 +2674,7 @@ class JSONSiteDataCleaner:
             avg_d = avg(draw_odds)
             avg_a = avg(away_odds)
             total = (1.0 / avg_h + 1.0 / avg_d + 1.0 / avg_a) if avg_h and avg_d and avg_a else None
-            if total and total > 0:
+            if total and total > 0 and avg_h and avg_d and avg_a:
                 consensus = {
                     "home": round((1.0 / avg_h) / total, 4),
                     "draw": round((1.0 / avg_d) / total, 4),
@@ -2672,6 +2698,20 @@ class JSONSiteDataCleaner:
                 "away_providers": len(away_odds),
             },
         }
+
+
+def _extract_odds_structured(soup: Any, team_query: str = "") -> dict:
+    """Extract structured 1X2 odds from a BeautifulSoup tree or return {} if absent."""
+    if soup is None:
+        return {}
+    try:
+        if __package__:
+            from .aggressive_scraper import extract_structured_odds_from_html
+        else:
+            from aggressive_scraper import extract_structured_odds_from_html
+        return extract_structured_odds_from_html(str(soup), team_query=team_query)
+    except Exception:
+        return {}
 
 
 class JSONLinkScraper:
@@ -2737,7 +2777,11 @@ class JSONLinkScraper:
 
         return api_links
 
-    def _fetch_site_odds(self, site: dict) -> dict:
+    def scrape_single_site(self, site: dict, team_query: Optional[str] = None) -> dict:
+        """Public wrapper to scrape a single betting site dict."""
+        return self._fetch_site_odds(site, team_query=team_query)
+
+    def _fetch_site_odds(self, site: dict, team_query: Optional[str] = None) -> dict:
         """Attempt to fetch odds data from a single betting site.
         
         Returns a result dict with name, url, status, status_code, latency_ms,
@@ -2745,7 +2789,7 @@ class JSONLinkScraper:
         """
         name = site.get("name", "Unknown")
         url = site.get("url", "")
-        result = {
+        result: dict[str, Any] = {
             "name": name,
             "url": url,
             "status": "failed",
@@ -2755,7 +2799,7 @@ class JSONLinkScraper:
             "error": None,
         }
 
-        if not self.available or not url:
+        if not self.available or not url or requests is None:
             result["error"] = "requests not available or no URL"
             return result
 
@@ -2768,7 +2812,7 @@ class JSONLinkScraper:
 
             if resp.status_code == 200:
                 result["status"] = "success"
-                odds = self._extract_odds_from_html(resp.text, url)
+                odds = self._extract_odds_from_html(resp.text, url, team_query=team_query)
                 result["extracted_odds"] = odds
             else:
                 result["status"] = f"http_{resp.status_code}"
@@ -2784,71 +2828,56 @@ class JSONLinkScraper:
 
         return result
 
-    def _extract_odds_from_html(self, html: str, url: str) -> dict:
-        """Attempt to extract basic odds values from HTML using heuristics.
-        
-        This is a best-effort extraction since every site structures odds differently.
-        We look for common decimal odd patterns and JSON embedded data.
-        """
-        odds = {"home": None, "draw": None, "away": None}
+    def _extract_odds_from_html(self, html: str, url: str, team_query: Optional[str] = None) -> dict:
+        """Extract structured 1X2 odds from HTML using JSON-LD, __NEXT_DATA__,
+        and targeted odds DOM selectors with overround validation."""
+        try:
+            if __package__:
+                from .aggressive_scraper import extract_structured_odds_from_html
+            else:
+                from aggressive_scraper import extract_structured_odds_from_html
+            extracted = extract_structured_odds_from_html(html, team_query=team_query)
+            if extracted:
+                return extracted
+        except Exception:
+            pass
+        return {"home": None, "draw": None, "away": None}
 
-        if BeautifulSoup is not None:
-            try:
-                soup = BeautifulSoup(html, "html.parser")
-                text = soup.get_text(separator=" ", strip=True)
-                words = text.split()
-                candidates = []
-                for word in words:
-                    clean = word.strip().strip(",").strip(";").strip(")")
-                    if not clean:
-                        continue
-                    parsed = JSONSiteDataCleaner.clean_odds_val(clean)
-                    if parsed is not None and 1.01 <= parsed <= 20.0:
-                        candidates.append(parsed)
-                if len(candidates) >= 3:
-                    odds["home"] = candidates[0]
-                    odds["draw"] = candidates[1]
-                    odds["away"] = candidates[2]
-            except Exception:
-                pass
-
-        return odds
-
-    def scrape_all_sites(self, limit: int = 50) -> dict:
-        """Scrape all betting sites from the JSON registry up to limit.
-        
-        Returns a report dict with:
-        - total_sites, successful_sites, sites_with_odds
-        - cleaned_results (via JSONSiteDataCleaner)
-        - api_links (all code-defined endpoints)
-        - comparison (cross-source consensus)
-        - errors encountered
-        """
+    def scrape_all_sites(self, limit: int = 50, team_query: Optional[str] = None) -> dict:
+        """Scrape configured betting sites in parallel up to limit."""
         sites = self.betting_site_registry.get_all_sites()
+        if team_query:
+            filtered = self.betting_site_registry.search_sites(team_query)
+            if filtered:
+                sites = filtered
         total_sites = min(limit, len(sites))
         limited_sites = sites[:total_sites]
 
         raw_results = []
         errors = []
 
-        for site in limited_sites:
-            try:
-                result = self._fetch_site_odds(site)
-                if result.get("error"):
-                    errors.append(result["error"])
-                raw_results.append(result)
-            except Exception as ex:
-                errors.append(str(ex)[:200])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, max(1, len(limited_sites)))) as pool:
+            futs = {pool.submit(self._fetch_site_odds, site, team_query): site for site in limited_sites}
+            for fut in concurrent.futures.as_completed(futs):
+                try:
+                    result = fut.result(timeout=15)
+                    if result.get("error"):
+                        errors.append(result["error"])
+                    raw_results.append(result)
+                except Exception as ex:
+                    errors.append(str(ex)[:200])
 
         cleaned = JSONSiteDataCleaner.clean_site_scrape_results(raw_results)
         api_links = self._extract_code_api_links()
-
         comparison = self._compare_sources(raw_results, cleaned)
 
         return {
             "total_sites": total_sites,
             "successful_sites": cleaned["successful_sites"],
+            "failed_sites": max(0, total_sites - cleaned["successful_sites"]),
             "sites_with_odds": cleaned["sites_with_odds"],
+            "line_shopping": cleaned.get("line_shopping", {}),
+            "sites_data": cleaned.get("site_details", []),
             "api_links_discovered": len(api_links),
             "api_links": api_links[:20],
             "cleaned_results": cleaned,
@@ -2910,6 +2939,7 @@ class JSONLinkScraper:
             return cached
 
         try:
+            assert requests is not None
             t0 = time.time()
             resp = requests.get(url, headers=self.headers, timeout=15)
             latency = (time.time() - t0) * 1000
@@ -3108,6 +3138,7 @@ class DeepHistorySearcher:
             try:
                 @retry(RetryConfig(max_attempts=2, base_delay=0.3, max_delay=2.0))
                 def _fetch():
+                    assert requests is not None
                     return requests.get(url, params=params,
                                         headers=self.espn.headers, timeout=10)
                 r = _cb_espn.call(_fetch)
@@ -3359,7 +3390,7 @@ class CrossSourceDataComparator:
             return {
                 "team_name": team_name,
                 "sources": [{"name": s["name"], "available": s["available"],
-                             "matches_played": s["form"].matches_played if s["form"] else 0}
+                             "matches_played": s["form"].matches_played if isinstance(s["form"], TeamForm) else 0}
                             for s in sources],
                 "agreement_score": 50.0,
                 "discrepancies": ["Only one source available — cannot cross-validate"],
@@ -3369,12 +3400,15 @@ class CrossSourceDataComparator:
 
         # --- Cross-validate ---
         agreement_score = 100.0
-        forms = [s["form"] for s in available_sources]
+        forms: list[TeamForm] = [f for s in available_sources if isinstance((f := s["form"]), TeamForm)]
 
         # Check match count discrepancy
         counts = [f.matches_played for f in forms]
-        if max(counts) > 0 and (max(counts) - min(counts)) / max(counts) > 0.3:
-            details_str = ", ".join(f"{s['name']}={s['form'].matches_played}" for s in available_sources)
+        if counts and max(counts) > 0 and (max(counts) - min(counts)) / max(counts) > 0.3:
+            details_str = ", ".join(
+                f"{s['name']}={s['form'].matches_played}"
+                for s in available_sources if isinstance(s["form"], TeamForm)
+            )
             discrepancies.append(f"Match count discrepancy: {details_str}")
             agreement_score -= 20.0
 
@@ -3410,7 +3444,7 @@ class CrossSourceDataComparator:
         return {
             "team_name": team_name,
             "sources": [{"name": s["name"], "available": s["available"],
-                         "matches_played": s["form"].matches_played if s["form"] else 0}
+                         "matches_played": s["form"].matches_played if isinstance(s["form"], TeamForm) else 0}
                         for s in sources],
             "agreement_score": round(agreement_score, 1),
             "discrepancies": discrepancies,
@@ -3591,7 +3625,7 @@ class DeepMatchAnalyzer:
             return report
 
         # --- Parallel data collection ---
-        tasks = {}
+        tasks: dict[str, concurrent.futures.Future[Any]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
             # Form momentum
             tasks["home_momentum"] = executor.submit(
@@ -3641,8 +3675,8 @@ class DeepMatchAnalyzer:
                 report.errors_encountered.append(f"{key}: {str(ex)[:100]}")
                 return default
 
-        report.home_form_momentum = _safe_result("home_momentum", {})
-        report.away_form_momentum = _safe_result("away_momentum", {})
+        report.home_form_momentum = _safe_result("home_momentum", {}) or {}
+        report.away_form_momentum = _safe_result("away_momentum", {}) or {}
 
         h2h = _safe_result("h2h")
         report.h2h_report = h2h.to_dict() if h2h and hasattr(h2h, "to_dict") else None
@@ -3667,8 +3701,8 @@ class DeepMatchAnalyzer:
                     "avg_conceded": round(cf.avg_conceded, 2)}
             report.cross_source_away = cross_away
 
-        report.team_news_home = _safe_result("news_home", [])
-        report.team_news_away = _safe_result("news_away", [])
+        report.team_news_home = _safe_result("news_home", []) or []
+        report.team_news_away = _safe_result("news_away", []) or []
 
         elo_h = _safe_result("elo_home", 1500.0)
         elo_a = _safe_result("elo_away", 1500.0)
@@ -3965,6 +3999,27 @@ class RigorousSiteScraper:
         except Exception:
             fastest = []
 
+        arbitrage = {"available": False}
+        try:
+            if __package__:
+                from .aggressive_scraper import detect_arbitrage_1x2
+            else:
+                from aggressive_scraper import detect_arbitrage_1x2
+            quotes = [
+                {
+                    "site": d["name"],
+                    "home": d["home_odd"],
+                    "draw": d["draw_odd"],
+                    "away": d["away_odd"],
+                }
+                for d in cleaned.get("site_details", [])
+                if d.get("has_odds")
+            ]
+            if quotes:
+                arbitrage = detect_arbitrage_1x2(quotes)
+        except Exception:
+            pass
+
         return {
             "total_sites_scraped": total_sites,
             "successful_connections": cleaned.get("successful_sites", 0),
@@ -3975,6 +4030,7 @@ class RigorousSiteScraper:
             "api_links": api_links[:20],
             "cleaned_results": cleaned,
             "comparison": comparison,
+            "arbitrage": arbitrage,
             "fastest_sites": fastest,
             "errors": errors[:10],
             "scraped_at": datetime.now(timezone.utc).isoformat(),
@@ -4024,4 +4080,7 @@ class RigorousSiteScraper:
                 "latency_ms": 0,
                 "extracted_odds": {},
                 "error": str(ex)[:200],
-            }
+            }
+
+
+json_site_scraper = JSONLinkScraper()

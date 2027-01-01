@@ -120,18 +120,28 @@ class TestScrapeEndpoint:
             mock_espn.search_team.return_value = [
                 {"id": "123", "name": "Arsenal", "league": "eng.1"}
             ]
-            mock_espn.fetch_recent_matches.return_value = MagicMock(
-                team_name="Arsenal", expected_home_goals=1.5, expected_away_goals=1.2,
-                home_win_prob=0.50, draw_prob=0.25, away_win_prob=0.25,
-                over_2_5_prob=0.55, under_2_5_prob=0.45,
-                btts_yes_prob=0.50, btts_no_prob=0.50,
-                confidence_score=50, data_quality_note=lambda: "ok",
+            from deep_scraper import TeamForm
+            mock_espn.fetch_recent_matches.return_value = TeamForm(
+                "Arsenal", 5, [1, 2, 1, 2, 1], [1, 1, 0, 1, 1]
             )
             mock_espn.fetch_league_averages.return_value = (1.45, 1.15)
             mock_espn.fetch_market_odds.return_value = (2.10, 3.40, 3.60)
             MockESPN.return_value = mock_espn
             response = client.get("/api/scrape?home_id=123&away_id=456&league_slug=eng.1")
             assert response.status_code == 200
+
+    def test_scrape_missing_history_returns_422(self):
+        from server import app
+        from deep_scraper import TeamForm
+        from fastapi.testclient import TestClient
+        client = TestClient(app)
+        with patch("server.ESPNScraperClient") as MockESPN:
+            mock_espn = MagicMock()
+            mock_espn.fetch_recent_matches.return_value = TeamForm("Arsenal", 0, [], [])
+            MockESPN.return_value = mock_espn
+            response = client.get("/api/scrape?home_id=123&away_id=456&league_slug=eng.1")
+            assert response.status_code == 422
+            assert "No verified match history" in response.json()["detail"]
 
     def test_scrape_missing_params(self):
         from server import app
@@ -152,12 +162,9 @@ class TestBetikaScrapeEndpoint:
                 mock_espn.search_team.return_value = [
                     {"id": "123", "name": "Arsenal", "league": "eng.1"}
                 ]
-                mock_espn.fetch_recent_matches.return_value = MagicMock(
-                    team_name="Arsenal", expected_home_goals=1.5, expected_away_goals=1.2,
-                    home_win_prob=0.50, draw_prob=0.25, away_win_prob=0.25,
-                    over_2_5_prob=0.55, under_2_5_prob=0.45,
-                    btts_yes_prob=0.50, btts_no_prob=0.50,
-                    confidence_score=50, data_quality_note=lambda: "ok",
+                from deep_scraper import TeamForm
+                mock_espn.fetch_recent_matches.return_value = TeamForm(
+                    "Arsenal", 5, [1, 2, 1, 2, 1], [1, 1, 0, 1, 1]
                 )
                 mock_espn.fetch_league_averages.return_value = (1.45, 1.15)
                 MockESPN.return_value = mock_espn

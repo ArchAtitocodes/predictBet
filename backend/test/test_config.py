@@ -19,13 +19,13 @@ class TestStakeCeilings:
         assert set(STAKE_CEILINGS.keys()) == {"LOCK", "STRONG", "VALUE", "LEAN", "NO_BET"}
 
     def test_lock_ceiling(self):
-        assert STAKE_CEILINGS["LOCK"] == 0.10
+        assert STAKE_CEILINGS["LOCK"] == 0.02
 
     def test_strong_ceiling(self):
-        assert STAKE_CEILINGS["STRONG"] == 0.05
+        assert STAKE_CEILINGS["STRONG"] == 0.02
 
     def test_value_ceiling(self):
-        assert STAKE_CEILINGS["VALUE"] == 0.03
+        assert STAKE_CEILINGS["VALUE"] == 0.02
 
     def test_lean_ceiling(self):
         assert STAKE_CEILINGS["LEAN"] == 0.01

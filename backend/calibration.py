@@ -33,10 +33,10 @@ import json
 import logging
 import math
 import os
-import pickle
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -68,7 +68,7 @@ class CalibrationStore:
 
     def _init_db(self):
         with self._lock:
-            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
                 conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS calibration_samples (
@@ -97,7 +97,7 @@ class CalibrationStore:
 
     def add_sample(self, sample: CalibrationSample):
         with self._lock:
-            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
                 conn.execute(
                     "INSERT INTO calibration_samples (model_prob, actual, outcome, model_name, created_at) "
                     "VALUES (?, ?, ?, ?, ?)",
@@ -108,7 +108,7 @@ class CalibrationStore:
 
     def get_samples(self, outcome: str = "", model_name: str = "") -> list[CalibrationSample]:
         with self._lock:
-            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
                 query = "SELECT model_prob, actual, outcome, model_name, created_at FROM calibration_samples WHERE 1=1"
                 params = []
                 if outcome:
@@ -149,19 +149,20 @@ class CalibrationStore:
     def save_model(self, model_name: str, outcome: str, method: str,
                    params: Any, brier_before: float, brier_after: float,
                    n_samples: int):
+        serialized = json.dumps(params, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)).encode("utf-8")
         with self._lock:
-            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
                 conn.execute(
                     "INSERT INTO calibration_models (model_name, outcome, method, params, "
                     "brier_before, brier_after, n_samples, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (model_name, outcome, method, pickle.dumps(params),
+                    (model_name, outcome, method, serialized,
                      brier_before, brier_after, n_samples, time.time()),
                 )
                 conn.commit()
 
     def load_model(self, model_name: str, outcome: str, method: str) -> Optional[dict]:
         with self._lock:
-            with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
                 row = conn.execute(
                     "SELECT params, brier_before, brier_after, n_samples FROM calibration_models "
                     "WHERE model_name = ? AND outcome = ? AND method = ? ORDER BY id DESC LIMIT 1",
@@ -169,7 +170,10 @@ class CalibrationStore:
                 ).fetchone()
         if not row:
             return None
-        return {"params": pickle.loads(row[0]), "brier_before": row[1],
+        raw = row[0]
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8")
+        return {"params": json.loads(raw), "brier_before": row[1],
                 "brier_after": row[2], "n_samples": row[3]}
 
 
@@ -370,7 +374,7 @@ class TemperatureScaling(BaseCalibrator):
         self._fit_logits = np.array([])
         self._fit_labels = np.array([])
 
-    def fit(self, logits: np.ndarray, labels: np.ndarray):
+    def fit(self, logits: np.ndarray, labels: np.ndarray):  # type: ignore[bad-override-param-name]
         self._fit_logits = np.asarray(logits, dtype=float)
         self._fit_labels = np.asarray(labels, dtype=int)
         from scipy.optimize import minimize
@@ -385,7 +389,7 @@ class TemperatureScaling(BaseCalibrator):
         if res.success:
             self.T = float(res.x[0])
 
-    def predict(self, logits: np.ndarray) -> np.ndarray:
+    def predict(self, logits: np.ndarray) -> np.ndarray:  # type: ignore[bad-override-param-name]
         scaled = np.asarray(logits, dtype=float) / self.T
         return softmax(scaled, axis=1)
 
@@ -402,8 +406,13 @@ def softmax(x, axis=-1):
 class CalibrationManager:
     """Fits, stores, and applies calibrators per outcome per model."""
 
-    def __init__(self, store: Optional[CalibrationStore] = None):
-        self.store = store or CalibrationStore()
+    def __init__(self, store: Optional[CalibrationStore] = None, db_path: Optional[str] = None):
+        if store is not None:
+            self.store = store
+        elif db_path is not None:
+            self.store = CalibrationStore(db_path=db_path)
+        else:
+            self.store = CalibrationStore()
         self._calibrators: Dict[str, Dict[str, BaseCalibrator]] = {}
 
     def fit(self, model_name: str, outcome: str, method: str = "isotonic",

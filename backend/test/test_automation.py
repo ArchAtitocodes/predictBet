@@ -65,7 +65,8 @@ def test_default_automation_adapters_are_configured():
     assert "recovery" in adapters
 
 
-def test_live_execution_blocked_without_placement_contract():
+def test_live_execution_blocked_without_placement_contract(monkeypatch):
+    monkeypatch.setenv("PREDICTBET_EXECUTION_SIGNING_KEY", "test-key")
     orchestrator = AutomationOrchestrator(placement_adapter=LiveBetPlacementAdapter())
     result = orchestrator.run({}, execution_policy=_policy(), dry_run=False)
     assert result.execution["status"] == "blocked"

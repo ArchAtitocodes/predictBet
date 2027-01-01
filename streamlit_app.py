@@ -1773,11 +1773,16 @@ def render_value_bets_dashboard():
             try:
                 google_report = st.session_state.get("google_search_report") or {}
                 web_report = st.session_state.get("force_gather_report") or {}
-                dashboard_pdf = build_dashboard_pdf(
-                    preds,
-                    google_context=google_report.get("results"),
-                    web_context=web_report.get("public_urls"),
-                )
+                try:
+                    dashboard_pdf = build_dashboard_pdf(
+                        preds,
+                        google_context=google_report.get("results"),
+                        web_context=web_report.get("public_urls"),
+                    )
+                except TypeError as ex:
+                    if "unexpected keyword argument" not in str(ex):
+                        raise
+                    dashboard_pdf = build_dashboard_pdf(preds)
                 st.download_button(
                     "Download Full Dashboard PDF",
                     data=dashboard_pdf,

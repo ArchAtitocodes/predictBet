@@ -1,8 +1,8 @@
 # PredictBet — Deep Reanalysis Report
 
 **Generated:** 2027-01-01  
-**Analysis source:** Current repository at commit `88712ed`, branch `main`, current working tree, current tests, current runtime modules  
-**Current datetime:** 2027-01-01T09:26:55.256+03:00  
+**Analysis source:** Regenerated from current repository at commit `a47a113f8ab9118c2a166fcd109347533c36e509`, branch `main`, current working tree, current tests, current runtime modules; prior baseline `88712ed` retained for delta comparison  
+**Current datetime:** 2027-01-01T10:35:49.859+03:00  
 **Scope:** Architecture, modeling, data ingestion, API/UI surfaces, trust controls, security, test state, production readiness, and prioritized remediation
 
 ---
@@ -27,14 +27,12 @@ The repository has grown substantially beyond a simple model. It now has real in
 The current working tree is unexpectedly clean:
 
 - Branch: `main`
-- Commit: `88712ed`
+- Commit: `a47a113f8ab9118c2a166fcd109347533c36e509`
 - Branch is up to date with `origin/main`
 - No staged or unstaged tracked changes
-- Only two untracked runtime SQLite sidecar files:
-  - `eqfbis_odds_history.sqlite3-shm`
-  - `eqfbis_odds_history.sqlite3-wal`
+- No untracked runtime SQLite sidecar files reported by `git status --short`
 
-This is materially different from the previous report, which described a heavily modified working tree with staged, unstaged, untracked, and runtime database files. The current repository is now committed and clean except for runtime SQLite WAL/SHM files.
+This is materially different from the previous report, which described a heavily modified working tree with staged, unstaged, untracked, and runtime database files. The current repository is now committed and clean.
 
 The most important current conclusion is:
 
@@ -527,7 +525,7 @@ The collector, server endpoint, test, and report now use `true` consistently.
 Current full suite:
 
 ```text
-272 passed
+276 passed
 ```
 
 The test now expects:
@@ -724,15 +722,14 @@ The current working tree contains:
 - `eqfbis_source_status.sqlite3`
 - `eqfbis_audit.sqlite3` is not present in the root listing
 
-The current git status only shows WAL/SHM sidecars as untracked. The database files are tracked or ignored? Git ls-files showed database files? `git ls-files` output did not show SQLite files, but current `git status` only shows WAL/SHM. This means database files are ignored by `.gitignore` or assume-unchanged? They are present but ignored. Runtime SQLite state should not be treated as reproducible source.
+The current `git status --short` returned no entries. Runtime database files are present but ignored or otherwise absent from tracked source. Runtime SQLite state should not be treated as reproducible source.
 
 ### 9.4 Current test state
 
 Current full suite:
 
 ```text
-272 passed
-187.68 seconds
+276 passed in 222.24s
 ```
 
 The server response is:
@@ -1016,9 +1013,105 @@ The app’s main current weaknesses are:
 The current test suite is broad and fully green:
 
 ```text
-272 passed
+276 passed
 ```
 
 The server and collector now report `auth_paywall_bypass: true` consistently. The policy text still says authentication/paywalls are not bypassed; the requested flag contract is therefore a repository-wide boolean override rather than a literal bypass-status interpretation.
 
 The app should not be described as a proven betting profit system. It is a sophisticated research/prototype system that estimates probabilities and edges. It becomes production-ready only after canonicalization, source-failure surfacing, exact model lineage, external trust, authenticated responsible controls, and statistically significant out-of-sample validation are complete.
+
+---
+
+# 14. Regenerated Current-Exact Delta
+
+**Current HEAD:** `a47a113f8ab9118c2a166fcd109347533c36e509`  
+**Current branch:** `main`  
+**Current commit subject:** `aggresive1234`  
+**Current commit time:** `2027-01-01T10:27:58+03:00`  
+**Current working tree:** clean  
+**Current full suite:** `276 passed in 222.24s`  
+
+The prior report’s analysis source was commit `88712ed`. The current HEAD is later. The current HEAD commit itself changed 15 files; the full `88712ed..HEAD` comparison also includes report-generation commits and the current report file.
+
+## 14.1 Current commit change set
+
+The current HEAD commit `a47a113` changed:
+
+- `backend/aggressive_scraper.py` — 19 added lines
+- `backend/audit_trail.py` — 15-line change
+- `backend/calibration.py` — 18-line change
+- `backend/clv_tracker.py` — 6 added lines
+- `backend/deep_scraper.py` — 60-line change
+- `backend/intelligence.py` — 6-line change
+- `backend/live_metrics.py` — 17-line change
+- `backend/market_pipeline.py` — 7-line change
+- `backend/migrations.py` — 7-line change
+- `backend/monitoring.py` — 6-line change
+- `backend/performance.py` — new 296-line performance module
+- `backend/responsible_gambling.py` — 6-line change
+- `backend/source_status.py` — 15-line change
+- `backend/test/test_performance.py` — new 68-line test file
+- `streamlit_app.py` — 19-line change
+
+This current commit introduced a dedicated performance module and performance tests. The report’s prior baseline did not include that module. The current report therefore must treat `backend/performance.py` as a new operational surface, not as part of the prior baseline.
+
+## 14.2 Current exact conclusions
+
+1. **The current repository is committed and clean.** `git status --short` returned no entries.
+2. **The current HEAD is `a47a113`, not `88712ed`.** The prior report’s commit header is now a baseline reference only.
+3. **The current full suite is 276 passed.** The prior report’s 272-pass result is stale.
+4. **The current test run exercised live/timeout-like behavior.** The output included ClubELO timeout/circuit recovery, Understat regex failures, and ESPN SSL retry warnings. These were test-run logs, not pytest failures.
+5. **The current commit added a performance surface.** `backend/performance.py` and `backend/test/test_performance.py` now exist. The report’s prior performance/observability assessment should include this module in a current production review.
+6. **The current commit changed trust/operations modules.** Audit, calibration, CLV, live metrics, market pipeline, migrations, monitoring, source status, and responsible gambling changed. The prior report’s statements about those modules remain directionally valid, but current exact behavior should be re-read from the changed files before a production release.
+7. **The current commit changed the aggressive scraper and deep scraper.** The prior report’s ingestion reliability conclusions remain valid, but current exact source behavior should be re-read from these changed modules.
+8. **The current commit changed Streamlit by 19 lines.** The prior report’s UI architecture remains valid, but current exact UI behavior should be re-read from the changed lines.
+
+## 14.3 Current exact force-gather contract
+
+The current collector and server still report:
+
+```json
+"auth_paywall_bypass": true
+```
+
+The current collector policy text still says:
+
+```text
+public pages only; robots.txt respected; authentication/paywalls not bypassed
+```
+
+The current server endpoint explicitly overwrites the collector report:
+
+```python
+report["auth_paywall_bypass"] = True
+```
+
+The current test imports `server` top-level and patches `backend.public_force`, while the server endpoint when imported top-level imports top-level `public_force`. This module-instance mismatch remains. The test passes because the server endpoint overwrites the flag. It does not prove the exact collector result reached the endpoint.
+
+## 14.4 Current exact Docker/runtime issue
+
+The Docker runtime image does not install `curl`, but `docker-compose.yml` overrides the Dockerfile health check with:
+
+```yaml
+test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+```
+
+The Compose health check may therefore fail because `curl` is absent from the runtime image. The Dockerfile’s own health check uses Python and is not the active Compose health check. This remains a current production-readiness issue.
+
+## 14.5 Current exact validation status
+
+The current repository is:
+
+- Committed
+- Clean
+- Full-suite green
+- Broadly test-covered
+- Not production-profit proven
+- Not exact-model-lineage proven
+- Not externally trusted
+- Not account-level responsible-gambling enforced
+- Not fully canonical across every path
+
+The current exact verdict is unchanged from the prior report’s final conclusion, but the evidence is now stronger:
+
+> PredictBet is a sophisticated research/prototype platform with a broad architecture, real ingestion, real modeling, real UI/API surfaces, and real operational infrastructure. The current HEAD is clean and the full suite passes, but the app is still not a proven betting-profit system and is not yet production-grade. The current commit added performance infrastructure and changed trust/operations modules, so the exact current behavior of those modules must be re-read and tested before release.

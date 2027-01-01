@@ -4,6 +4,8 @@ Tests for PredictBet FastAPI server.
 from __future__ import annotations
 
 import os
+import hmac
+import json
 import sys
 import time
 from pathlib import Path
@@ -28,6 +30,38 @@ class TestHealthEndpoint:
         data = response.json()
         assert data["status"] == "healthy"
         assert "service" in data
+
+
+class TestReleaseGateEndpoint:
+    def test_unsigned_release_evidence_is_blocked(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).post("/api/release-gate", json={"target": "streamlit_cloud"})
+        assert response.status_code == 200
+        assert response.json()["status"] == "blocked"
+        assert "signed_release_evidence" in response.json()["failed_checks"]
+
+    def test_signed_release_evidence_is_evaluated(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        monkeypatch.setenv("PREDICTBET_RELEASE_SIGNING_KEY", "test-release-key")
+        payload = {
+            "target": "streamlit_cloud",
+            "test_suite_passed": True,
+            "profitability_evidence": [],
+            "auth_configured": True,
+            "external_monitoring_configured": True,
+            "external_audit_anchor_configured": True,
+            "responsible_gambling_enforced": True,
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        payload["signature"] = hmac.new(
+            b"test-release-key", canonical.encode("utf-8"), digestmod="sha256"
+        ).hexdigest()
+        response = TestClient(app).post("/api/release-gate", json=payload)
+        assert response.status_code == 200
+        assert response.json()["status"] == "blocked"
+        assert "profitability_proven" in response.json()["failed_checks"]
 
 
 class TestBetikaFixturesEndpoint:

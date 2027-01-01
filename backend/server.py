@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import hmac
+import json
 import time
 import urllib.parse
 from dataclasses import asdict
@@ -61,6 +62,8 @@ if __package__:
     from .responsible_gambling import ResponsibleGamblingStore
     from .audit_trail import AuditTrail
     from .deployment_health import deployment_health
+    from .profitability_gate import evaluate_profitability
+    from .production_gate import evaluate_release
 else:
     from config import CORS_ORIGINS, PREDICTBET_API_KEY, resolve_league_slug
     from monitoring import SystemMonitor
@@ -104,6 +107,8 @@ else:
     from responsible_gambling import ResponsibleGamblingStore
     from audit_trail import AuditTrail
     from deployment_health import deployment_health
+    from profitability_gate import evaluate_profitability
+    from production_gate import evaluate_release
 
 app = FastAPI(title="PredictBet Engine", version="1.0.0")
 
@@ -663,6 +668,52 @@ def audit_record(event_type: str, payload: Dict[str, Any] = Body(...)):
 @app.get("/api/deployment-health")
 def deployment_health_endpoint():
     return deployment_health(SOURCE_STATUS.report())
+
+
+@app.post("/api/profitability-gate")
+def profitability_gate(evidence: List[Dict[str, Any]] = Body(...)):
+    """Evaluate real chronological out-of-sample evidence; never fabricates proof."""
+    return evaluate_profitability(evidence)
+
+
+@app.post("/api/release-gate")
+def release_gate(evidence: Dict[str, Any] = Body(...)):
+    """Evaluate signed CI/operations evidence. Unsigned or invalid evidence is blocked."""
+    signing_key = os.environ.get("PREDICTBET_RELEASE_SIGNING_KEY", "")
+    signature = str(evidence.get("signature", ""))
+    payload = {key: value for key, value in evidence.items() if key != "signature"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    expected = hmac.new(
+        signing_key.encode("utf-8"),
+        canonical.encode("utf-8"),
+        digestmod="sha256",
+    ).hexdigest() if signing_key else ""
+    if not signing_key or not signature or not hmac.compare_digest(signature, expected):
+        return {
+            "status": "blocked",
+            "claim": "NOT PRODUCTION READY",
+            "failed_checks": ["signed_release_evidence"],
+            "error": "missing or invalid PREDICTBET_RELEASE_SIGNING_KEY signature",
+        }
+    profitability = evaluate_profitability(payload.get("profitability_evidence", []))
+    audit = AuditTrail().verify()
+    health = deployment_health(SOURCE_STATUS.report())
+    return evaluate_release(
+        str(payload.get("target", "streamlit_cloud")),
+        test_suite_passed=bool(payload.get("test_suite_passed", False)),
+        profitability_status=profitability["status"],
+        auth_configured=bool(payload.get("auth_configured", False)),
+        external_monitoring_configured=bool(payload.get("external_monitoring_configured", False)),
+        audit_valid=audit.get("status") == "valid",
+        external_audit_anchor_configured=bool(payload.get("external_audit_anchor_configured", False)),
+        source_status_failed=health.get("failed_sources", []),
+        db_quick_check=all(
+            check.get("exists") and check.get("writable")
+            for check in health.get("checks", {}).values()
+        ),
+        required_files_present=os.path.exists(os.path.join(_FRONTEND_DIR, "index.html")),
+        responsible_gambling_enforced=bool(payload.get("responsible_gambling_enforced", False)),
+    )
 
 
 @app.post("/api/force-gather")

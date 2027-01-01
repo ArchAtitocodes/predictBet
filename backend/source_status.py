@@ -22,7 +22,7 @@ class SourceStatusStore:
                     failure_count INTEGER NOT NULL DEFAULT 0,
                     last_latency_ms REAL,
                     last_error TEXT,
-                    updated_at REAL NOT NOT NULL
+                    updated_at REAL NOT NULL
                 )
             """)
 

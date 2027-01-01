@@ -2403,6 +2403,38 @@ def render_system_health():
     ])
     st.dataframe(sources, use_container_width=True, hide_index=True)
 
+    st.subheader("API-Key-Free Forced Gathering")
+    force_home = st.text_input("Home team", value="Arsenal", key="force_home")
+    force_away = st.text_input("Away team", value="Chelsea", key="force_away")
+    force_league = st.text_input("League slug", value="eng.1", key="force_league")
+    force_urls = st.text_area(
+        "Additional public URLs (one per line)",
+        value="",
+        help="Public HTTP/HTTPS pages only. Authentication, paywalls, robots.txt restrictions, and private/internal URLs are not bypassed.",
+    )
+    include_catalog = st.checkbox("Gather every configured public source root page", value=True)
+    if st.button("Force Gather All Public Sources", type="primary"):
+        from backend.public_force import force_gather
+        urls = [u.strip() for u in force_urls.splitlines() if u.strip()]
+        with st.spinner("Gathering configured public sources and public URLs..."):
+            report = force_gather(
+                force_home,
+                force_away,
+                league_slug=force_league,
+                urls=urls,
+                include_catalog=include_catalog,
+            )
+        st.success(f"Gathered {report.get('url_count', 0)} public URLs")
+        st.json(report)
+    st.caption("No API key is used. Authentication/paywalls are not bypassed. robots.txt and private/internal URL protections remain active.")
+
+    st.subheader("Live Calibration Metrics")
+    from backend.live_metrics import LiveMetricsStore
+    st.json(LiveMetricsStore().metrics())
+    st.subheader("Immutable Audit Verification")
+    from backend.audit_trail import AuditTrail
+    st.json(AuditTrail().verify())
+
     st.subheader("Responsible Gambling Controls")
     from backend.responsible_gambling import ResponsibleGamblingStore
     rg = ResponsibleGamblingStore()

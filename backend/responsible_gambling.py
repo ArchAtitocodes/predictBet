@@ -19,7 +19,7 @@ class ResponsibleGamblingStore:
                     session_limit_minutes INTEGER NOT NULL DEFAULT 0,
                     loss_limit_amount REAL NOT NULL DEFAULT 0,
                     cooling_off_until REAL NOT NULL DEFAULT 0,
-                    session_started_at REAL NOT NOT NULL DEFAULT 0,
+                    session_started_at REAL NOT NULL DEFAULT 0,
                     current_loss REAL NOT NULL DEFAULT 0,
                     updated_at REAL NOT NULL
                 )

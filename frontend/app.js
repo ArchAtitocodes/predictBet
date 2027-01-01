@@ -1,95 +1,4 @@
 /* ============================================================
-   MODEL LOGIC — mirrors analytics.py exactly (same formulas).
-   Nothing here inflates confidence; shrinkage & decay dampen
-   small-sample noise rather than amplifying it.
-   ============================================================ */
-
-function weightedShrunkRate(values, leagueAvg, decay, shrinkageK) {
-    const n = values.length;
-    if (n === 0) return leagueAvg;
-    const weights = values.map((_, i) => Math.pow(decay, n - 1 - i));
-    const weightSum = weights.reduce((a, b) => a + b, 0);
-    const weightedAvg = values.reduce((acc, v, i) => acc + v * weights[i], 0) / weightSum;
-    const shrinkage = n / (n + shrinkageK);
-    return shrinkage * weightedAvg + (1 - shrinkage) * leagueAvg;
-}
-
-function poissonPmf(k, lam) {
-    if (lam <= 0) return k === 0 ? 1.0 : 0.0;
-    let fact = 1;
-    for (let i = 2; i <= k; i++) fact *= i;
-    return Math.pow(lam, k) * Math.exp(-lam) / fact;
-}
-
-function buildModel(home, away, leagueAvgHome, leagueAvgAway, homeAdvantage, decay, shrinkageK, maxGoals) {
-    maxGoals = maxGoals || 8;
-    const homeScoredRate = weightedShrunkRate(home.scored, leagueAvgHome, decay, shrinkageK);
-    const homeConcededRate = weightedShrunkRate(home.conceded, leagueAvgAway, decay, shrinkageK);
-    const awayScoredRate = weightedShrunkRate(away.scored, leagueAvgAway, decay, shrinkageK);
-    const awayConcededRate = weightedShrunkRate(away.conceded, leagueAvgHome, decay, shrinkageK);
-
-    const homeAttack = leagueAvgHome ? homeScoredRate / leagueAvgHome : 0;
-    const homeDefense = leagueAvgAway ? homeConcededRate / leagueAvgAway : 0;
-    const awayAttack = leagueAvgAway ? awayScoredRate / leagueAvgAway : 0;
-    const awayDefense = leagueAvgHome ? awayConcededRate / leagueAvgHome : 0;
-
-    const expHome = leagueAvgHome * homeAttack * awayDefense * homeAdvantage;
-    const expAway = leagueAvgAway * awayAttack * homeDefense;
-
-    const homeProbs = [], awayProbs = [];
-    for (let g = 0; g <= maxGoals; g++) { homeProbs.push(poissonPmf(g, expHome)); awayProbs.push(poissonPmf(g, expAway)); }
-
-    let homeWin = 0, draw = 0, awayWin = 0, over25 = 0, bttsYes = 0;
-    for (let hg = 0; hg <= maxGoals; hg++) {
-        for (let ag = 0; ag <= maxGoals; ag++) {
-            const p = homeProbs[hg] * awayProbs[ag];
-            if (hg > ag) homeWin += p; else if (hg === ag) draw += p; else awayWin += p;
-            if (hg + ag > 2.5) over25 += p;
-            if (hg >= 1 && ag >= 1) bttsYes += p;
-        }
-    }
-    const total = homeWin + draw + awayWin;
-    if (total > 0) { homeWin /= total; draw /= total; awayWin /= total; }
-
-    const sampleHome = home.scored.length, sampleAway = away.scored.length;
-    const smallest = Math.min(sampleHome, sampleAway);
-    const confidence = Math.round(75 * (1 - Math.exp(-smallest / 8)));
-    let qualityNote;
-    if (smallest < 5) qualityNote = "LOW sample size (<5 matches) — probabilities are high-variance estimates, not reliable predictions.";
-    else if (smallest < 10) qualityNote = "MODERATE sample size — treat probabilities as rough estimates only.";
-    else qualityNote = "Reasonable sample size for a simple form-based model.";
-
-    return {
-        home_team: home.name, away_team: away.name,
-        home_win_prob: homeWin, draw_prob: draw, away_win_prob: awayWin,
-        over_2_5_prob: over25, under_2_5_prob: 1 - over25,
-        btts_yes_prob: bttsYes, btts_no_prob: 1 - bttsYes,
-        expected_home_goals: expHome, expected_away_goals: expAway,
-        sample_size_home: sampleHome, sample_size_away: sampleAway,
-        confidence_score: confidence, data_quality_note: qualityNote
-    };
-}
-
-function devig1x2(oh, od, oa) {
-    const raw = [1 / oh, 1 / od, 1 / oa];
-    const overround = raw.reduce((a, b) => a + b, 0);
-    return raw.map(r => r / overround);
-}
-
-function compareToMarket(model, oh, od, oa) {
-    const [mh, md, ma] = devig1x2(oh, od, oa);
-    const overroundPct = (1 / oh + 1 / od + 1 / oa - 1) * 100;
-    const edge = (mp, mkp) => Math.round((mp - mkp) * 1000) / 10;
-    return {
-        bookmaker_overround_pct: Math.round(overroundPct * 100) / 100,
-        home: { model_prob_pct: Math.round(model.home_win_prob * 10000) / 100, market_implied_pct: Math.round(mh * 10000) / 100, edge_pct_points: edge(model.home_win_prob, mh) },
-        draw: { model_prob_pct: Math.round(model.draw_prob * 10000) / 100, market_implied_pct: Math.round(md * 10000) / 100, edge_pct_points: edge(model.draw_prob, md) },
-        away: { model_prob_pct: Math.round(model.away_win_prob * 10000) / 100, market_implied_pct: Math.round(ma * 10000) / 100, edge_pct_points: edge(model.away_win_prob, ma) },
-        note: "Edge is the raw difference between Poisson GLM form-model probabilities and de-vigged market odds. A positive edge does NOT mean a bet is profitable — it may reflect information asymmetry where the market prices in factors the model does not capture (injuries, lineups, tactical shifts, motivation). Always cross-reference with additional intelligence sources."
-    };
-}
-
-/* ============================================================
    STATE + RENDERING
    ============================================================ */
 
@@ -736,7 +645,7 @@ function parseGoalList(s) {
     });
 }
 
-$('#btnSubmit').addEventListener('click', () => {
+$('#btnSubmit').addEventListener('click', async () => {
     const errEl = $('#formError');
     try {
         const homeTeam = $('#f_home_team').value.trim() || 'Home Team';
@@ -761,28 +670,25 @@ $('#btnSubmit').addEventListener('click', () => {
         const homeAdv = parseFloat($('#f_hadv').value) || 1.0;
         const label = $('#f_label').value.trim() || null;
 
-        const model = buildModel(
-            { name: homeTeam, scored: homeScored, conceded: homeConceded },
-            { name: awayTeam, scored: awayScored, conceded: awayConceded },
-            leagueHome, leagueAway, homeAdv, 0.92, 6.0, 8
-        );
-
-        let marketComparison = null;
         const oh = parseFloat($('#f_odds_home').value);
         const od = parseFloat($('#f_odds_draw').value);
         const oa = parseFloat($('#f_odds_away').value);
-        if (oh && od && oa) {
-            marketComparison = compareToMarket(model, oh, od, oa);
-        }
-
-        matches.push({
-            match_label: label,
-            match_date: new Date().toISOString().slice(0, 10),
-            model: model,
-            confidence_score: model.confidence_score,
-            data_quality_note: model.data_quality_note,
-            market_comparison: marketComparison
+        const res = await fetch('/api/manual/predict', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                home_team: homeTeam, away_team: awayTeam,
+                home_scored: homeScored, home_conceded: homeConceded,
+                away_scored: awayScored, away_conceded: awayConceded,
+                league_home: leagueHome, league_away: leagueAway,
+                home_advantage: homeAdv, label,
+                odds_home: oh || 0, odds_draw: od || 0, odds_away: oa || 0,
+                match_date: new Date().toISOString().slice(0, 10),
+            }),
         });
+        if (!res.ok) throw new Error(await res.text());
+        const record = await res.json();
+        matches.push(record);
         selectedIndex = matches.length - 1;
         renderSidebar();
         renderMain();

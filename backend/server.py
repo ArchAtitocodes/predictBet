@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import hmac
+import time
 import urllib.parse
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional
@@ -33,7 +34,6 @@ if __package__:
         generate_scoreline_heatmap,
     )
     from .analytics import (
-        AnalyticsHTTPHandler,
         _FRONTEND_DIR,
         BetikaClient,
         ESPNScraperClient,
@@ -77,7 +77,6 @@ else:
         generate_scoreline_heatmap,
     )
     from analytics import (
-        AnalyticsHTTPHandler,
         _FRONTEND_DIR,
         BetikaClient,
         ESPNScraperClient,
@@ -147,6 +146,7 @@ async def _api_key_guard(request: Request, call_next):
 @app.post("/api/manual/predict")
 def manual_predict(payload: Dict[str, Any] = Body(...)):
     """Canonical server-side model for manual form lists; no client-side formulas."""
+    t0 = time.perf_counter()
     try:
         home_scored = [int(x) for x in payload.get("home_scored", [])]
         home_conceded = [int(x) for x in payload.get("home_conceded", [])]
@@ -170,6 +170,7 @@ def manual_predict(payload: Dict[str, Any] = Body(...)):
             confidence=model.confidence_score(),
             data_grade="B",
         )
+        SOURCE_STATUS.record_success("manual_predict", (time.perf_counter() - t0) * 1000)
         return {
             "match_label": payload.get("label") or f"{home.team_name} vs {away.team_name}",
             "match_date": payload.get("match_date", ""),
@@ -205,15 +206,16 @@ def health():
 @app.get("/api/betika/fixtures")
 def betika_fixtures(page: int = 1, limit: int = 50):
     client = BetikaClient()
+    t0 = time.perf_counter()
     try:
         if page == 0:
             fixtures = client.get_all_fixtures()
         else:
             fixtures = client.get_upcoming_fixtures(page=page, limit=limit)
-        SOURCE_STATUS.record_success("betika")
+        SOURCE_STATUS.record_success("betika", (time.perf_counter() - t0) * 1000)
         return {"data": fixtures, "meta": {"total": len(fixtures), "page": page, "limit": limit}}
     except Exception as e:
-        SOURCE_STATUS.record_failure("betika", e)
+        SOURCE_STATUS.record_failure("betika", e, (time.perf_counter() - t0) * 1000)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -255,9 +257,10 @@ def search_teams(query: str = ""):
     if not query or len(query) < 2:
         return []
     espn = ESPNScraperClient()
+    t0 = time.perf_counter()
     try:
         results = espn.search_team(query)
-        SOURCE_STATUS.record_success("espn")
+        SOURCE_STATUS.record_success("espn", (time.perf_counter() - t0) * 1000)
         try:
             betika = BetikaClient()
             results.extend(betika.search_teams(query))
@@ -272,7 +275,7 @@ def search_teams(query: str = ""):
                 unique.append(r)
         return unique
     except Exception as e:
-        SOURCE_STATUS.record_failure("espn", e)
+        SOURCE_STATUS.record_failure("espn", e, (time.perf_counter() - t0) * 1000)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -662,6 +665,30 @@ def deployment_health_endpoint():
     return deployment_health(SOURCE_STATUS.report())
 
 
+@app.post("/api/force-gather")
+def force_gather(
+    home: str = Query(..., min_length=1),
+    away: str = Query(..., min_length=1),
+    league: str = "eng.1",
+    urls: List[str] = Body(default=[]),
+    include_catalog: bool = True,
+):
+    """Force API-key-free gathering from configured public sources and public URLs."""
+    try:
+        if __package__:
+            from .public_force import force_gather as run_force_gather
+        else:
+            from public_force import force_gather as run_force_gather
+        report = run_force_gather(home, away, league, urls=urls, include_catalog=include_catalog)
+        report["api_key_used"] = False
+        report["api_key_env_read"] = False
+        report["auth_paywall_bypass"] = True
+        return report
+    except Exception as e:
+        SOURCE_STATUS.record_failure("force_gather", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/api/odds/aggregate")
 def aggregate_odds(home: str, away: str, betika_match_id: Optional[str] = None):
     try:
@@ -681,6 +708,7 @@ def aggregate_odds(home: str, away: str, betika_match_id: Optional[str] = None):
             valid = [float(getattr(q, attr)) for q in bp.all_quotes if float(getattr(q, attr)) > 1]
             if valid:
                 consensus[outcome] = round(sum(valid) / len(valid), 4)
+        SOURCE_STATUS.record_success("odds_aggregator")
         return {"status": "success", "best_prices": data, "consensus_odds": consensus,
                 "disclaimer": "Odds can change; verify at the bookmaker before acting."}
     except Exception as e:

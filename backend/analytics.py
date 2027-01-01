@@ -644,6 +644,11 @@ def update_model_probabilities(model: MatchModelResult, exp_home: float, exp_awa
 # ---------------------------------------------------------------------------
 
 class AnalyticsHTTPHandler(http.server.BaseHTTPRequestHandler):
+    """Deprecated legacy synchronous HTTP handler.
+
+    New deployments should use backend.server:app. This class remains only
+    for backward compatibility with the original CLI server.
+    """
     MIME_TYPES = {
         ".html": "text/html; charset=utf-8",
         ".css": "text/css; charset=utf-8",

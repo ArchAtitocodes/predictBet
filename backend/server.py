@@ -644,8 +644,10 @@ def live_metrics_record(model_name: str, probabilities: Dict[str, float] = Body(
 
 @app.post("/api/live-metrics/settle")
 def live_metrics_settle(prediction_id: int, actual_result: str):
-    LiveMetricsStore().settle(prediction_id, actual_result)
-    return {"status": "success"}
+    result = LiveMetricsStore(
+        calibration_db_path="eqfbis_calibration.sqlite3"
+    ).settle(prediction_id, actual_result)
+    return {"status": "success", **result}
 
 
 @app.post("/api/walk-forward")
@@ -831,10 +833,53 @@ def aggregate_odds(home: str, away: str, betika_match_id: Optional[str] = None):
 
 @app.get("/api/calibration/fit")
 def calibration_fit(model: str = "ensemble", outcome: str = "H", method: str = "isotonic"):
-    from calibration import CalibrationManager
+    if __package__:
+        from .calibration import CalibrationManager
+    else:
+        from calibration import CalibrationManager
     mgr = CalibrationManager()
     result = mgr.fit(model, outcome, method=method)
     return {"status": "success", "calibration": result}
+
+
+@app.post("/api/calibration/record")
+def calibration_record(payload: Dict[str, Any] = Body(...)):
+    """Record a real settled outcome for calibration."""
+    if __package__:
+        from .calibration import CalibrationManager, CalibrationSample
+    else:
+        from calibration import CalibrationManager, CalibrationSample
+    model_name = str(payload.get("model_name", "predictbet-canonical"))
+    actual_result = str(payload.get("actual_result", "")).upper()
+    probabilities = payload.get("probabilities", {})
+    if actual_result not in ("H", "D", "A"):
+        raise HTTPException(status_code=422, detail="actual_result must be H, D, or A")
+    if not isinstance(probabilities, dict):
+        raise HTTPException(status_code=422, detail="probabilities must be a dict")
+    manager = CalibrationManager()
+    for outcome in ("H", "D", "A"):
+        manager.store.add_sample(CalibrationSample(
+            model_prob=float(probabilities.get(outcome, 0.0)),
+            actual=1 if actual_result == outcome else 0,
+            outcome=outcome,
+            model_name=model_name,
+        ))
+    return {"status": "success", "recorded": 3, "model_name": model_name}
+
+
+@app.get("/api/calibration/status")
+def calibration_status(model: str = "predictbet-canonical"):
+    """Report whether saved calibrators exist for all three outcomes."""
+    if __package__:
+        from .calibration import CalibrationManager
+    else:
+        from calibration import CalibrationManager
+    manager = CalibrationManager()
+    _, state = manager.apply_all_with_status(
+        model,
+        {"H": 1 / 3, "D": 1 / 3, "A": 1 / 3},
+    )
+    return {"status": "success", "calibration": state}
 
 
 @app.get("/")

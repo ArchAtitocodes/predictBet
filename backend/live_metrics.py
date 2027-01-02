@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import sqlite3
 import threading
@@ -13,10 +14,14 @@ try:
 except ImportError:
     from performance import TTLCache, bootstrap_database_indexes
 
+_logger = logging.getLogger(__name__)
+
 
 class LiveMetricsStore:
-    def __init__(self, db_path: str = "eqfbis_live_metrics.sqlite3"):
+    def __init__(self, db_path: str = "eqfbis_live_metrics.sqlite3",
+                 calibration_db_path: str | None = None):
         self.db_path = db_path
+        self.calibration_db_path = calibration_db_path
         self._lock = threading.Lock()
         self._metrics_cache = TTLCache(max_size=64, default_ttl=2.0)
         with sqlite3.connect(db_path, timeout=15.0) as conn:
@@ -48,6 +53,10 @@ class LiveMetricsStore:
             raise ValueError("actual_result must be H, D, or A")
         with self._lock:
             with sqlite3.connect(self.db_path, timeout=15.0) as conn:
+                row = conn.execute(
+                    "SELECT model_name,probabilities FROM live_predictions WHERE id=?",
+                    (prediction_id,),
+                ).fetchone()
                 cur = conn.execute(
                     "UPDATE live_predictions SET actual_result=?,settled_at=? WHERE id=? AND actual_result IS NULL",
                     (actual_result, time.time(), prediction_id),
@@ -55,6 +64,28 @@ class LiveMetricsStore:
                 if cur.rowcount != 1:
                     raise ValueError("prediction not pending or does not exist")
         self._metrics_cache.clear()
+        calibration_result = {"calibration_recorded": False, "calibration_error": None}
+        if self.calibration_db_path and row:
+            try:
+                from .calibration import CalibrationManager, CalibrationSample
+            except ImportError:
+                from calibration import CalibrationManager, CalibrationSample
+            try:
+                model_name, raw_probabilities = row
+                probabilities = json.loads(raw_probabilities)
+                manager = CalibrationManager(db_path=self.calibration_db_path)
+                for outcome in ("H", "D", "A"):
+                    manager.store.add_sample(CalibrationSample(
+                        model_prob=float(probabilities.get(outcome, 0.0)),
+                        actual=1 if actual_result == outcome else 0,
+                        outcome=outcome,
+                        model_name=model_name,
+                    ))
+                calibration_result["calibration_recorded"] = True
+            except Exception as exc:
+                calibration_result["calibration_error"] = str(exc)
+                _logger.error("Calibration recording failed after live settlement: %s", exc)
+        return calibration_result
 
     def metrics(self, model_name: str | None = None) -> Dict[str, Any]:
         cache_key = f"metrics:{model_name or '*'}"

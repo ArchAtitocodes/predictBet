@@ -67,6 +67,25 @@ class TestCalibrationManager:
         result = mgr.apply_all("ensemble", {"home_win_prob": 0.55, "draw_prob": 0.25, "away_win_prob": 0.20})
         assert "home_win_prob" in result
 
+    def test_fit_then_reload_and_apply_isotonic(self, tmp_db_path):
+        from calibration import CalibrationManager, CalibrationSample
+        mgr = CalibrationManager(db_path=tmp_db_path)
+        for i in range(40):
+            prob = 0.45 + (i % 6) * 0.08
+            actual = 1 if i % 3 == 0 else 0
+            mgr.store.add_sample(CalibrationSample(model_prob=prob, actual=actual, outcome="H",
+                                                   model_name="predictbet-canonical"))
+        result = mgr.fit("predictbet-canonical", "H", method="isotonic", min_samples=30)
+        assert result["status"] == "ok"
+        reloaded = CalibrationManager(db_path=tmp_db_path)
+        calibrated = reloaded.apply("predictbet-canonical", "H", 0.70)
+        assert 0.0 <= calibrated <= 1.0
+        _, state = reloaded.apply_all_with_status(
+            "predictbet-canonical",
+            {"H": 0.55, "D": 0.25, "A": 0.20},
+        )
+        assert state["applied"]["H"] is True
+
 
 class TestCalibrationSample:
     def test_creation(self):

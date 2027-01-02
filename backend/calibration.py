@@ -50,6 +50,29 @@ except ImportError:
 _logger = logging.getLogger(__name__)
 
 
+def _serialize_calibrator(cal: Any) -> dict:
+    """Serialize supported calibrator parameters without object repr fallbacks."""
+    method = getattr(cal, "method_name", "")
+    if method == "platt":
+        return {"__calibrator__": "platt", "A": cal.A, "B": cal.B}
+    if method == "isotonic":
+        return {
+            "__calibrator__": "isotonic",
+            "thresholds": getattr(cal._model, "X_thresholds_", []).tolist(),
+            "values": getattr(cal._model, "y_thresholds_", []).tolist(),
+        }
+    if method == "bayesian_binning":
+        return {
+            "__calibrator__": "bayesian_binning",
+            "bins": cal._bins,
+            "alphas": cal._alphas,
+            "betas": cal._betas,
+        }
+    if method == "temperature":
+        return {"__calibrator__": "temperature", "T": cal.T}
+    raise ValueError(f"Unsupported calibrator method: {method}")
+
+
 # ===========================================================================
 # Calibration data store
 # ===========================================================================
@@ -163,6 +186,8 @@ class CalibrationStore:
     def save_model(self, model_name: str, outcome: str, method: str,
                    params: Any, brier_before: float, brier_after: float,
                    n_samples: int):
+        if hasattr(params, "method_name") and hasattr(params, "predict"):
+            params = _serialize_calibrator(params)
         serialized = json.dumps(params, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)).encode("utf-8")
         with self._lock:
             with closing(sqlite3.connect(self.db_path, timeout=15.0)) as conn:
@@ -187,7 +212,10 @@ class CalibrationStore:
         raw = row[0]
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
-        return {"params": json.loads(raw), "brier_before": row[1],
+        params = json.loads(raw)
+        if isinstance(params, dict) and params.get("__calibrator__"):
+            params = _deserialize_calibrator(method, params)
+        return {"params": params, "brier_before": row[1],
                 "brier_after": row[2], "n_samples": row[3]}
 
 
@@ -413,6 +441,35 @@ def softmax(x, axis=-1):
     return e / e.sum(axis=axis, keepdims=True)
 
 
+def _deserialize_calibrator(method: str, params: dict) -> BaseCalibrator:
+    marker = params.get("__calibrator__")
+    if marker != method:
+        raise ValueError(f"Calibrator marker {marker!r} does not match method {method!r}")
+    if method == "platt":
+        cal = PlattScaling()
+        cal.A = float(params["A"])
+        cal.B = float(params["B"])
+        return cal
+    if method == "isotonic":
+        from sklearn.isotonic import IsotonicRegression
+        cal = IsotonicRegressionCalibrator()
+        cal._model = IsotonicRegression(out_of_bounds="clip")
+        cal._model.fit(np.asarray(params["thresholds"], dtype=float),
+                       np.asarray(params["values"], dtype=float))
+        return cal
+    if method == "bayesian_binning":
+        cal = BayesianBinning()
+        cal._bins = [tuple(v) for v in params["bins"]]
+        cal._alphas = [float(v) for v in params["alphas"]]
+        cal._betas = [float(v) for v in params["betas"]]
+        return cal
+    if method == "temperature":
+        cal = TemperatureScaling()
+        cal.T = float(params["T"])
+        return cal
+    raise ValueError(f"Unsupported calibrator method: {method}")
+
+
 # ===========================================================================
 # Calibration manager
 # ===========================================================================
@@ -472,20 +529,27 @@ class CalibrationManager:
         }
 
     def apply(self, model_name: str, outcome: str, prob: float) -> float:
-        cal = self._calibrators.get(model_name, {}).get(outcome)
+        cal = self._get_calibrator(model_name, outcome)
         if cal is None:
-            saved = self.store.load_model(model_name, outcome, "isotonic")
-            if saved is None:
-                saved = self.store.load_model(model_name, outcome, "platt")
-            if saved is not None:
-                cal = saved["params"]
-                self._calibrators.setdefault(model_name, {})[outcome] = cal
-            else:
-                return prob
+            return prob
         return float(cal.predict(np.array([prob]))[0])
 
-    def apply_all(self, model_name: str, probs: Dict[str, float]) -> Dict[str, float]:
+    def _get_calibrator(self, model_name: str, outcome: str) -> Optional[BaseCalibrator]:
+        cal = self._calibrators.get(model_name, {}).get(outcome)
+        if cal is None:
+            for method in ("isotonic", "platt", "bayesian_binning", "temperature"):
+                saved = self.store.load_model(model_name, outcome, method)
+                if saved is not None:
+                    cal = saved["params"]
+                    if not hasattr(cal, "predict"):
+                        cal = _deserialize_calibrator(method, cal)
+                    self._calibrators.setdefault(model_name, {})[outcome] = cal
+                    break
+        return cal
+
+    def apply_all_with_status(self, model_name: str, probs: Dict[str, float]) -> tuple[Dict[str, float], dict]:
         res = {}
+        applied = {}
         for outcome, p in probs.items():
             short_outcome = outcome
             if outcome in ("home_win_prob", "home"):
@@ -494,11 +558,24 @@ class CalibrationManager:
                 short_outcome = "D"
             elif outcome in ("away_win_prob", "away"):
                 short_outcome = "A"
-            res[outcome] = self.apply(model_name, short_outcome, p)
+            cal = self._get_calibrator(model_name, short_outcome)
+            applied[short_outcome] = cal is not None
+            res[outcome] = float(cal.predict(np.array([p]))[0]) if cal is not None else float(p)
         total = sum(res.values())
         if total > 0:
-            return {k: v / total for k, v in res.items()}
-        return res
+            res = {k: v / total for k, v in res.items()}
+        applied_count = sum(1 for value in applied.values() if value)
+        status = "calibrated" if applied_count == 3 else "partial" if applied_count else "not_calibrated"
+        return res, {
+            "status": status,
+            "applied": applied,
+            "applied_count": applied_count,
+            "model_name": model_name,
+        }
+
+    def apply_all(self, model_name: str, probs: Dict[str, float]) -> Dict[str, float]:
+        result, _ = self.apply_all_with_status(model_name, probs)
+        return result
 
 
 # ===========================================================================

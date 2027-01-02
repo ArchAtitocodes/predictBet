@@ -25,6 +25,7 @@ class CanonicalPrediction:
     stake_pct: float
     stake_note: str
     disclaimer: str
+    calibration: Dict[str, Any]
 
 
 def normalize_probabilities(probs: Dict[str, float]) -> Dict[str, float]:
@@ -40,12 +41,18 @@ def normalize_probabilities(probs: Dict[str, float]) -> Dict[str, float]:
 
 
 def calibrated_probabilities(model_name: str, probs: Dict[str, float]) -> Dict[str, float]:
+    calibrated, _ = calibrated_probabilities_with_state(model_name, probs)
+    return calibrated
+
+
+def calibrated_probabilities_with_state(model_name: str, probs: Dict[str, float]) -> tuple[Dict[str, float], Dict[str, Any]]:
     normalized = normalize_probabilities(probs)
     try:
-        calibrated = CalibrationManager().apply_all(model_name, normalized)
-        return normalize_probabilities(calibrated)
-    except Exception:
-        return normalized
+        manager = CalibrationManager()
+        calibrated, state = manager.apply_all_with_status(model_name, normalized)
+        return normalize_probabilities(calibrated), state
+    except Exception as exc:
+        return normalized, {"status": "error", "error": str(exc), "model_name": model_name}
 
 
 def tier_for_edge(edge_pct: float, confidence: int = 50, data_grade: str = "B") -> str:
@@ -84,7 +91,11 @@ def canonical_prediction(
     data_grade: str = "B",
     apply_calibration: bool = True,
 ) -> CanonicalPrediction:
-    probs = calibrated_probabilities(model_name, raw_probabilities) if apply_calibration else normalize_probabilities(raw_probabilities)
+    if apply_calibration:
+        probs, calibration_state = calibrated_probabilities_with_state(model_name, raw_probabilities)
+    else:
+        probs = normalize_probabilities(raw_probabilities)
+        calibration_state = {"status": "disabled", "model_name": model_name}
     odds_list = [float(odds.get(k, 0) or 0) for k in ("H", "D", "A")]
     if all(o > 1.0 for o in odds_list):
         fair = devig_shin(odds_list)
@@ -114,6 +125,7 @@ def canonical_prediction(
         stake_pct=stake["stake_pct"],
         stake_note=stake["note"],
         disclaimer="Statistical estimates are not guarantees. Never stake money you cannot afford to lose.",
+        calibration=calibration_state,
     )
 
 
@@ -129,4 +141,5 @@ def canonical_prediction_dict(**kwargs) -> Dict[str, Any]:
         "stake_pct": result.stake_pct,
         "stake_note": result.stake_note,
         "disclaimer": result.disclaimer,
+        "calibration": result.calibration,
     }

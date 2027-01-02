@@ -54,6 +54,28 @@ class TestManualPredictionEndpoint:
         assert contract["stake_pct"] >= 0
         assert set(contract["probabilities"]) == {"H", "D", "A"}
         assert response.json()["odds"] == {"home": 2.10, "draw": 3.40, "away": 3.60}
+        assert contract["calibration"]["status"] in {"calibrated", "partial", "not_calibrated", "error"}
+
+
+class TestCalibrationEndpoints:
+    def test_calibration_status_returns_state(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).get("/api/calibration/status?model=predictbet-canonical")
+        assert response.status_code == 200
+        assert response.json()["calibration"]["status"] in {
+            "calibrated", "partial", "not_calibrated", "error"
+        }
+
+    def test_calibration_record_rejects_invalid_actual(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).post("/api/calibration/record", json={
+            "model_name": "test",
+            "actual_result": "X",
+            "probabilities": {"H": 0.5, "D": 0.2, "A": 0.3},
+        })
+        assert response.status_code == 422
 
 
 class TestGoogleSearchEndpoint:

@@ -1585,6 +1585,35 @@ $('#btnForcePublicExactSources').addEventListener('click', async () => {
     }
 });
 
+$('#btnForceJsonTeamInfo').addEventListener('click', async () => {
+    const output = $('#marketProbabilityOutput');
+    output.innerHTML = '<div class="empty-state">Forcing every URL from every JSON file for these teams...</div>';
+    try {
+        const response = await fetch('/api/markets/force-json-team-info', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                home_team: $('#exactIngestHome').value.trim(),
+                away_team: $('#exactIngestAway').value.trim(),
+            }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        const report = data.report || {};
+        output.innerHTML = `
+            <div style="color:var(--pos);font-weight:700;">JSON URL team collection complete</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">
+                JSON files: ${report.json_files_scanned || 0} · JSON URLs: ${report.json_urls_discovered || 0} ·
+                Candidate URLs: ${report.candidate_urls_attempted || 0} · Team matches: ${report.team_match_count || 0}
+            </div>
+            <div style="font-size:12px;margin-top:6px;">
+                Team-specific candidates were attempted for every discovered JSON URL.
+            </div>`;
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">JSON URL collection failed: ${escapeHtml(e.message)}</div>`;
+    }
+});
+
 $('#btnRecommendMarket').addEventListener('click', async () => {
     const output = $('#marketRecommendationOutput');
     output.innerHTML = '<div class="empty-state">Evaluating...</div>';

@@ -465,7 +465,8 @@ def _extract_url_exact(url: str) -> dict[str, Any]:
 
 def force_public_exact_sources(home_team: str, away_team: str, season: int,
                                last_pages: int = 10, match_ids: list[int] | None = None,
-                               urls: list[str] | None = None) -> dict[str, Any]:
+                               urls: list[str] | None = None,
+                               include_json_urls: bool = True) -> dict[str, Any]:
     """Force every authorized no-key public source and retry failures."""
     successes = []
     failures = []
@@ -499,6 +500,13 @@ def force_public_exact_sources(home_team: str, away_team: str, season: int,
         except Exception as exc:
             failures.append({"source": name, "error": str(exc)[:500]})
     exact_source_data = _merge_exact_sources(successes)
+    json_team_info = {"status": "disabled"}
+    if include_json_urls:
+        try:
+            from .json_url_team_ingestion import collect_json_team_info
+        except ImportError:
+            from json_url_team_ingestion import collect_json_team_info
+        json_team_info = collect_json_team_info(home_team, away_team)
     return {
         "status": "success" if successes else "unavailable",
         "source": "forced-no-key-public-chain",
@@ -507,6 +515,7 @@ def force_public_exact_sources(home_team: str, away_team: str, season: int,
         "sources_failed": failures,
         "fixtures_ingested": sum(int(result.get("fixtures_ingested", 0)) for result in successes),
         "exact_source_data": exact_source_data,
+        "json_team_info": json_team_info,
         "policy": "Authorized public sources only; no auth/paywall/captcha bypass.",
     }
 

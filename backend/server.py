@@ -274,9 +274,24 @@ def markets_force_public_exact(payload: Dict[str, Any] = Body(...)):
             int(payload.get("last_pages", 10)),
             payload.get("match_ids", []),
             payload.get("urls", []),
+            include_json_urls=bool(payload.get("include_json_urls", True)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/markets/force-json-team-info")
+def markets_force_json_team_info(payload: Dict[str, Any] = Body(...)):
+    """Attempt every URL in every JSON file for a specific home/away pair."""
+    if __package__:
+        from .json_url_team_ingestion import collect_json_team_info
+    else:
+        from json_url_team_ingestion import collect_json_team_info
+    home_team = str(payload.get("home_team", "")).strip()
+    away_team = str(payload.get("away_team", "")).strip()
+    if not home_team or not away_team:
+        raise HTTPException(status_code=422, detail="home_team and away_team are required")
+    return {"status": "success", "report": collect_json_team_info(home_team, away_team)}
 
 
 @app.middleware("http")

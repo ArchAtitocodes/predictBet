@@ -139,7 +139,8 @@ class TestCompleteMarketEndpoints:
         monkeypatch.setattr(
             public_exact_source_ingestion,
             "ingest_public_exact_sources",
-            lambda home, away, season, last_pages=10, match_ids=None, urls=None: {
+            lambda home, away, season, last_pages=10, match_ids=None, urls=None,
+                   include_json_urls=True: {
                 "status": "success",
                 "source": "sofascore-public-json",
                 "source_provenance": "test",
@@ -199,6 +200,28 @@ class TestCompleteMarketEndpoints:
         })
         assert response.status_code == 200
         assert response.json()["source"] == "forced-no-key-public-chain"
+
+    def test_force_json_team_info_endpoint_mocked(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        import json_url_team_ingestion
+        monkeypatch.setattr(
+            json_url_team_ingestion,
+            "collect_json_team_info",
+            lambda home, away: {
+                "status": "success",
+                "json_files_scanned": 1,
+                "json_urls_discovered": 112,
+                "candidate_urls_attempted": 560,
+                "team_match_count": 3,
+            },
+        )
+        response = TestClient(app).post("/api/markets/force-json-team-info", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+        })
+        assert response.status_code == 200
+        assert response.json()["report"]["json_urls_discovered"] == 112
 
 
 class TestCalibrationEndpoints:

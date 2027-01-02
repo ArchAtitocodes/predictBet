@@ -1546,6 +1546,45 @@ $('#btnIngestPublicExactSources').addEventListener('click', async () => {
     }
 });
 
+$('#btnForcePublicExactSources').addEventListener('click', async () => {
+    const output = $('#marketProbabilityOutput');
+    output.innerHTML = '<div class="empty-state">Forcing every authorized no-key public source...</div>';
+    try {
+        const matchIds = $('#publicMatchIds').value.split(',').map(v => Number(v.trim())).filter(v => v > 0);
+        const urls = $('#publicExactUrls').value.split(',').map(v => v.trim()).filter(Boolean);
+        const response = await fetch('/api/markets/force-public-exact', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                home_team: $('#exactIngestHome').value.trim(),
+                away_team: $('#exactIngestAway').value.trim(),
+                season: Number($('#exactIngestSeason').value),
+                last_pages: Number($('#exactIngestLast').value),
+                match_ids: matchIds,
+                urls,
+            }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        if (data.status === 'success') {
+            $('#marketExactSources').value = JSON.stringify(data.exact_source_data || {}, null, 2);
+            output.innerHTML = `
+                <div style="color:var(--pos);font-weight:700;">Forced public collection complete</div>
+                <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">
+                    Succeeded: ${escapeHtml((data.sources_succeeded || []).join(', ') || 'none')} ·
+                    Failed: ${data.sources_failed ? data.sources_failed.length : 0}
+                </div>
+                <div style="font-size:12px;margin-top:6px;">Merged exact source JSON populated. Click "Calculate all supported markets".</div>`;
+        } else {
+            output.innerHTML = `
+                <div style="color:var(--amber);font-weight:700;">No authorized public exact source succeeded</div>
+                <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">${escapeHtml(JSON.stringify(data.sources_failed || []))}</div>`;
+        }
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">Forced collection failed: ${escapeHtml(e.message)}</div>`;
+    }
+});
+
 $('#btnRecommendMarket').addEventListener('click', async () => {
     const output = $('#marketRecommendationOutput');
     output.innerHTML = '<div class="empty-state">Evaluating...</div>';

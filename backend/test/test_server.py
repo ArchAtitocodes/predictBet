@@ -176,6 +176,30 @@ class TestCompleteMarketEndpoints:
         assert response.status_code == 200
         assert response.json()["status"] == "unavailable"
 
+    def test_force_public_exact_ingestion_endpoint_mocked(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        import public_exact_source_ingestion
+        monkeypatch.setattr(
+            public_exact_source_ingestion,
+            "force_public_exact_sources",
+            lambda home, away, season, last_pages=10, match_ids=None, urls=None: {
+                "status": "success",
+                "source": "forced-no-key-public-chain",
+                "sources_succeeded": ["sofascore-public-json"],
+                "sources_failed": [],
+                "exact_source_data": {},
+            },
+        )
+        response = TestClient(app).post("/api/markets/force-public-exact", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "season": 2026,
+            "urls": [],
+        })
+        assert response.status_code == 200
+        assert response.json()["source"] == "forced-no-key-public-chain"
+
 
 class TestCalibrationEndpoints:
     def test_calibration_status_returns_state(self):

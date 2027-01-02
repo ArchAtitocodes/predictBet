@@ -259,6 +259,26 @@ def markets_ingest_public_exact(payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+@app.post("/api/markets/force-public-exact")
+def markets_force_public_exact(payload: Dict[str, Any] = Body(...)):
+    """Force all authorized no-key public sources with retries and merge."""
+    if __package__:
+        from .public_exact_source_ingestion import force_public_exact_sources
+    else:
+        from public_exact_source_ingestion import force_public_exact_sources
+    try:
+        return force_public_exact_sources(
+            str(payload.get("home_team", "")),
+            str(payload.get("away_team", "")),
+            int(payload.get("season", 0)),
+            int(payload.get("last_pages", 10)),
+            payload.get("match_ids", []),
+            payload.get("urls", []),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.middleware("http")
 async def _api_key_guard(request: Request, call_next):
     """Enforce optional API-key auth when PREDICTBET_API_KEY is configured."""

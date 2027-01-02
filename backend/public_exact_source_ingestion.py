@@ -4,6 +4,8 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import threading
+import re
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
@@ -359,6 +361,153 @@ def ingest_public_exact_sources(home_team: str, away_team: str, season: int,
         "errors": errors,
         "public_html_results": html_results,
         "reason": "No exact no-key source produced exact event/statistics data.",
+    }
+
+
+def _retry(fn, attempts: int = 3):
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.35 * (attempt + 1))
+    raise last_error or PublicExactSourceError("Retry exhausted")
+
+
+def _merge_exact_sources(results: list[dict[str, Any]]) -> dict[str, Any]:
+    merged = {"exact_half_data": {}, "exact_goal_sequence": {},
+              "exact_corners": {}, "exact_cards": {}}
+    for result in results:
+        source_data = result.get("exact_source_data", {})
+        for source in merged:
+            record = source_data.get(source)
+            if not isinstance(record, dict):
+                continue
+            merged[source].setdefault("source_provenance", record.get("source_provenance", ""))
+            merged[source].setdefault("probabilities", {})
+            merged[source]["probabilities"].update(record.get("probabilities", {}))
+    return merged
+
+
+def _url_source(url: str) -> str:
+    lowered = url.lower()
+    if "sofascore.com" in lowered:
+        return "sofascore"
+    if "fotmob.com" in lowered:
+        return "fotmob"
+    if "espn.com" in lowered:
+        return "espn"
+    return "generic"
+
+
+def _url_id(url: str, patterns: list[str]) -> str:
+    for pattern in patterns:
+        match = re.search(pattern, url, flags=re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _extract_url_exact(url: str) -> dict[str, Any]:
+    source = _url_source(url)
+    if source == "sofascore":
+        event_id = _url_id(url, [r"/event/(\d+)", r"/(\d+)(?:[/?#]|$)"])
+        if not event_id:
+            raise PublicExactSourceError("Sofascore URL has no event ID")
+        full, incidents, statistics = _sofascore_event_exact(int(event_id))
+        event = full.get("event") or {}
+        home_id = str((event.get("homeTeam") or {}).get("id", ""))
+        away_id = str((event.get("awayTeam") or {}).get("id", ""))
+        event_record = {
+            "id": int(event_id),
+            "homeScore": event.get("homeScore", {}),
+            "awayScore": event.get("awayScore", {}),
+        }
+        probabilities = _build_sofascore_exact(
+            [event_record],
+            {int(event_id): (full, incidents, statistics)},
+            int(home_id or 0),
+            int(away_id or 0),
+        )
+        provenance = f"sofascore-public-url:event-{event_id}"
+        return {
+            "status": "success",
+            "source": "sofascore-public-url",
+            "source_provenance": provenance,
+            "fixtures_ingested": 1,
+            "exact_source_data": {
+                "exact_half_data": {"source_provenance": provenance, "probabilities": probabilities},
+                "exact_goal_sequence": {"source_provenance": provenance, "probabilities": probabilities},
+                "exact_corners": {"source_provenance": provenance, "probabilities": probabilities},
+                "exact_cards": {"source_provenance": provenance, "probabilities": probabilities},
+            },
+        }
+    if source == "fotmob":
+        match_id = _url_id(url, [r"[?&]matchId=(\d+)", r"/matchDetails/(\d+)", r"/matches?/(\d+)"])
+        if not match_id:
+            raise PublicExactSourceError("FotMob URL has no match ID")
+        return ingest_fotmob_public([int(match_id)])
+    if source == "espn":
+        event_id = _url_id(url, [r"[?&]event=(\d+)", r"/game/_/gameId/(\d+)", r"/summary.*?(\d{8,})"])
+        if not event_id:
+            raise PublicExactSourceError("ESPN URL has no event ID")
+        raise PublicExactSourceError("ESPN URL exact summary extraction requires a source-specific summary parser")
+    return {
+        "status": "unavailable",
+        "source": "generic-public-html",
+        "source_provenance": "none",
+        "reason": "Generic HTML cannot reliably provide exact half-time, goal sequence, corners, or cards.",
+        "public_html": collect_public_url(url),
+    }
+
+
+def force_public_exact_sources(home_team: str, away_team: str, season: int,
+                               last_pages: int = 10, match_ids: list[int] | None = None,
+                               urls: list[str] | None = None) -> dict[str, Any]:
+    """Force every authorized no-key public source and retry failures."""
+    successes = []
+    failures = []
+    attempts = [
+        ("sofascore", lambda: _retry(
+            lambda: ingest_sofascore_public(home_team, away_team, season, last_pages),
+            attempts=3,
+        )),
+        ("espn", lambda: _retry(
+            lambda: ingest_espn_public(home_team, away_team, season),
+            attempts=3,
+        )),
+    ]
+    if match_ids:
+        attempts.append(("fotmob", lambda: _retry(
+            lambda: ingest_fotmob_public(match_ids),
+            attempts=3,
+        )))
+    for url in urls or []:
+        attempts.append((f"url:{url}", lambda url=url: _retry(
+            lambda: _extract_url_exact(url),
+            attempts=3,
+        )))
+    for name, fn in attempts:
+        try:
+            result = fn()
+            if result.get("status") == "success":
+                successes.append(result)
+            else:
+                failures.append({"source": name, "error": result.get("reason", "unavailable")})
+        except Exception as exc:
+            failures.append({"source": name, "error": str(exc)[:500]})
+    exact_source_data = _merge_exact_sources(successes)
+    return {
+        "status": "success" if successes else "unavailable",
+        "source": "forced-no-key-public-chain",
+        "source_provenance": "multiple-public-sources",
+        "sources_succeeded": [result.get("source", "") for result in successes],
+        "sources_failed": failures,
+        "fixtures_ingested": sum(int(result.get("fixtures_ingested", 0)) for result in successes),
+        "exact_source_data": exact_source_data,
+        "policy": "Authorized public sources only; no auth/paywall/captcha bypass.",
     }
 
 

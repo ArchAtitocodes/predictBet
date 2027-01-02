@@ -12,7 +12,10 @@ services:
       - PORT=8080
       - HOST=0.0.0.0
       - FOOTBALL_DATA_API_KEY=${FOOTBALL_DATA_API_KEY:-}
+      - API_FOOTBALL_KEY=${API_FOOTBALL_KEY:-}
       - BETIKA_BASE_URL=${BETIKA_BASE_URL:-https://api.betika.com}
+    env_file:
+      - .env
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]

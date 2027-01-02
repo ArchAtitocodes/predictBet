@@ -56,6 +56,7 @@
             <div class="main-tab" id="tabGlobalScan">🌍 Global Scanner</div>
             <div class="main-tab" id="tabArbLab">⚖️ Arbitrage Lab</div>
             <div class="main-tab" id="tabBacktest">📈 Backtester</div>
+            <div class="main-tab" id="tabMarketGuide">📚 Market Guide</div>
             <div class="main-tab" id="tabMatchAnalyzer">📊 Match Analyzer</div>
         </div>
 
@@ -219,6 +220,120 @@
                 <div id="mlTrainStatus"></div>
                 <div id="backtestOutput" style="width:100%;">
                     <div class="empty-state">Select a division and click "Run Backtest" to evaluate historical ROI, Brier score, and equity curve.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Complete Market Guide View -->
+        <div class="tab-view" id="viewMarketGuide" style="flex-direction: column; align-items: center;">
+            <div class="quant-container">
+                <div class="feed-header" style="margin-bottom:16px;">
+                    <div>
+                        <h1 style="margin:0;">Complete Football Betting Market Guide</h1>
+                        <div style="font-size:12px;color:var(--text-dim);margin-top:4px;">
+                            1X2, double chance, goals, BTTS, Asian/European handicap, halves, HT/FT, team goals,
+                            correct score, corners, cards, and exact-source-only markets.
+                        </div>
+                    </div>
+                </div>
+                <div class="quant-section-card" style="margin-bottom:16px;">
+                    <b>Exact-source policy:</b> Full-time probabilities can be calculated from expected goals.
+                    Half-time, first/last goal, corners, and cards require exact verified source data.
+                    The app does not use proxies or fabricate these probabilities.
+                </div>
+                <div class="quant-form-grid" style="margin-bottom:16px;">
+                    <div>
+                        <label class="q-label" for="marketSearch">Search market</label>
+                        <input id="marketSearch" class="q-input" placeholder="e.g. BTTS, Asian handicap, corners">
+                    </div>
+                    <div>
+                        <label class="q-label" for="marketCategory">Category</label>
+                        <select id="marketCategory" class="q-input"><option value="">All categories</option></select>
+                    </div>
+                </div>
+                <div id="marketCatalogOutput" style="width:100%;margin-bottom:22px;"></div>
+
+                <div class="quant-section-card" style="margin-bottom:16px;">
+                    <h3 style="margin-top:0;">Probability and recommendation explorer</h3>
+                    <div class="quant-form-grid">
+                        <div>
+                            <label class="q-label" for="marketExpectedHome">Expected home goals</label>
+                            <input id="marketExpectedHome" class="q-input" type="number" step="0.01" value="1.45">
+                        </div>
+                        <div>
+                            <label class="q-label" for="marketExpectedAway">Expected away goals</label>
+                            <input id="marketExpectedAway" class="q-input" type="number" step="0.01" value="1.15">
+                        </div>
+                        <div style="grid-column:1/-1;">
+                            <label class="q-label" for="marketExactSources">Exact source data JSON (optional)</label>
+                            <textarea id="marketExactSources" class="q-input" rows="5"
+                                placeholder='{"exact_half_data":{"probabilities":{"HTFT_1_1":0.10}},"exact_corners":{"probabilities":{"CORNERS_O8_5":0.60}}}'></textarea>
+                        </div>
+                        <div>
+                            <label class="q-label" for="exactIngestHome">Exact ingestion home team</label>
+                            <input id="exactIngestHome" class="q-input" placeholder="Arsenal">
+                        </div>
+                        <div>
+                            <label class="q-label" for="exactIngestAway">Exact ingestion away team</label>
+                            <input id="exactIngestAway" class="q-input" placeholder="Chelsea">
+                        </div>
+                        <div>
+                            <label class="q-label" for="exactIngestSeason">Season</label>
+                            <input id="exactIngestSeason" class="q-input" type="number" value="2026">
+                        </div>
+                        <div>
+                            <label class="q-label" for="exactIngestLast">Historical fixtures per team</label>
+                            <input id="exactIngestLast" class="q-input" type="number" value="10" min="1" max="20">
+                        </div>
+                        <div style="grid-column:1/-1;">
+                            <label class="q-label" for="publicMatchIds">FotMob match IDs (optional, comma-separated)</label>
+                            <input id="publicMatchIds" class="q-input" placeholder="1234567,1234568">
+                        </div>
+                        <div style="grid-column:1/-1;">
+                            <label class="q-label" for="publicExactUrls">Public exact-source URLs (optional, comma-separated)</label>
+                            <input id="publicExactUrls" class="q-input" placeholder="https://www.sofascore.com/...">
+                        </div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+                        <button class="ghost" id="btnIngestExactSources">Ingest exact external sources</button>
+                        <button class="ghost" id="btnIngestPublicExactSources">Ingest no-key public sources</button>
+                        <button class="primary" id="btnCalculateMarkets">Calculate all supported markets</button>
+                    </div>
+                    <div id="marketProbabilityOutput" style="margin-top:14px;"></div>
+                </div>
+
+                <div class="quant-section-card">
+                    <h3 style="margin-top:0;">Market recommendation</h3>
+                    <div class="quant-form-grid">
+                        <div>
+                            <label class="q-label" for="marketRecommendId">Market ID</label>
+                            <input id="marketRecommendId" class="q-input" placeholder="e.g. O2_5 or 1X">
+                        </div>
+                        <div>
+                            <label class="q-label" for="marketRecommendProb">Model probability (0-1)</label>
+                            <input id="marketRecommendProb" class="q-input" type="number" step="0.001" placeholder="0.55">
+                        </div>
+                        <div>
+                            <label class="q-label" for="marketRecommendOdds">Decimal odds</label>
+                            <input id="marketRecommendOdds" class="q-input" type="number" step="0.01" placeholder="2.10">
+                        </div>
+                        <div>
+                            <label class="q-label" for="marketRecommendGrade">Data grade</label>
+                            <select id="marketRecommendGrade" class="q-input">
+                                <option value="A">A</option><option value="B" selected>B</option>
+                                <option value="C">C</option><option value="D">D</option><option value="F">F</option>
+                            </select>
+                        </div>
+                        <div style="grid-column:1/-1;">
+                            <label class="q-label" for="marketRecommendSources">Exact source JSON (required for half-time, goal sequence, corners, cards)</label>
+                            <textarea id="marketRecommendSources" class="q-input" rows="4"
+                                placeholder='{"exact_corners":{"source_provenance":"verified-provider","probabilities":{"CORNERS_O8_5":0.60}}}'></textarea>
+                        </div>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+                        <button class="primary" id="btnRecommendMarket">Evaluate market</button>
+                    </div>
+                    <div id="marketRecommendationOutput" style="margin-top:14px;"></div>
                 </div>
             </div>
         </div>

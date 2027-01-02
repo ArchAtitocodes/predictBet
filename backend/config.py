@@ -1,6 +1,10 @@
 import os
 from typing import Optional
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 STAKE_CEILINGS = {
     "LOCK": 0.02,
     "STRONG": 0.02,

@@ -57,6 +57,126 @@ class TestManualPredictionEndpoint:
         assert contract["calibration"]["status"] in {"calibrated", "partial", "not_calibrated", "error"}
 
 
+class TestCompleteMarketEndpoints:
+    def test_market_catalog_contains_all_major_categories(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).get("/api/markets/catalog")
+        assert response.status_code == 200
+        categories = {item["category"] for item in response.json()["markets"]}
+        assert {"1X2", "Double chance", "Over/Under", "BTTS", "Asian handicap",
+                "European handicap", "HT/FT", "Correct score", "Corners", "Cards"} <= categories
+
+    def test_market_probabilities_source_gated(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).post("/api/markets/probabilities", json={
+            "expected_home_goals": 1.45,
+            "expected_away_goals": 1.15,
+        })
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "partial"
+        assert "exact_half_data" in data["unavailable"]
+        assert "exact_corners" in data["unavailable"]
+        assert data["probabilities"]["1"] > 0
+        assert data["probabilities"]["O2_5"] > 0
+        assert data["probabilities"]["CS_2_1"] > 0
+
+    def test_market_recommend_requires_exact_source_provenance(self):
+        from server import app
+        from fastapi.testclient import TestClient
+        response = TestClient(app).post("/api/markets/recommend", json={
+            "market_id": "CORNERS_O8_5",
+            "probability": 0.60,
+            "odds": 2.10,
+            "exact_source_data": {"exact_corners": {"probabilities": {"CORNERS_O8_5": 0.60}}},
+        })
+        assert response.status_code == 422
+        assert "provenance" in response.json()["detail"]
+
+    def test_exact_ingestion_missing_key_returns_service_unavailable(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        monkeypatch.delenv("API_FOOTBALL_KEY", raising=False)
+        response = TestClient(app).post("/api/markets/ingest-exact", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "season": 2026,
+            "last": 10,
+        })
+        assert response.status_code == 503
+        assert "API_FOOTBALL_KEY" in response.json()["detail"]
+
+    def test_exact_ingestion_endpoint_mocked(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        import exact_source_ingestion
+        monkeypatch.setattr(
+            exact_source_ingestion,
+            "ingest_exact_sources",
+            lambda home, away, season, last: {
+                "status": "success",
+                "source": "api-football-v3",
+                "source_provenance": "test",
+                "fixtures_ingested": 20,
+                "exact_source_data": {},
+            },
+        )
+        response = TestClient(app).post("/api/markets/ingest-exact", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "season": 2026,
+            "last": 10,
+        })
+        assert response.status_code == 200
+        assert response.json()["source"] == "api-football-v3"
+
+    def test_public_exact_ingestion_endpoint_mocked(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        import public_exact_source_ingestion
+        monkeypatch.setattr(
+            public_exact_source_ingestion,
+            "ingest_public_exact_sources",
+            lambda home, away, season, last_pages=10, match_ids=None, urls=None: {
+                "status": "success",
+                "source": "sofascore-public-json",
+                "source_provenance": "test",
+                "fixtures_ingested": 20,
+                "exact_source_data": {},
+            },
+        )
+        response = TestClient(app).post("/api/markets/ingest-public-exact", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "season": 2026,
+            "last_pages": 10,
+        })
+        assert response.status_code == 200
+        assert response.json()["source"] == "sofascore-public-json"
+
+    def test_public_exact_ingestion_unavailable_returns_reason(self, monkeypatch):
+        from server import app
+        from fastapi.testclient import TestClient
+        import public_exact_source_ingestion
+        monkeypatch.setattr(
+            public_exact_source_ingestion,
+            "ingest_public_exact_sources",
+            lambda home, away, season, last_pages=10, match_ids=None, urls=None: {
+                "status": "unavailable",
+                "reason": "No exact no-key source produced exact event/statistics data.",
+            },
+        )
+        response = TestClient(app).post("/api/markets/ingest-public-exact", json={
+            "home_team": "Arsenal",
+            "away_team": "Chelsea",
+            "season": 2026,
+        })
+        assert response.status_code == 200
+        assert response.json()["status"] == "unavailable"
+
+
 class TestCalibrationEndpoints:
     def test_calibration_status_returns_state(self):
         from server import app

@@ -90,6 +90,15 @@ python -m uvicorn backend.server:app --host 0.0.0.0 --port 8080
 | Google public HTML | General web/team/player/news research | None; may block/captcha |
 
 Set `FOOTBALL_DATA_API_KEY=your_key_here` to enable football-data.org.
+Set `API_FOOTBALL_KEY=your_key_here` to enable automatic exact-source ingestion
+for half-time, goal-sequence, corner, and card market data from API-Football.
+The `/api/markets/ingest-exact` endpoint resolves teams, fetches historical
+finished fixtures, events, and statistics, and returns exact-source JSON with
+source provenance. It requires API-Football v3 access.
+The no-key `/api/markets/ingest-public-exact` endpoint uses Sofascore public JSON
+first, FotMob public match details when match IDs are supplied, and ESPN public
+summary/schedule fallback. Public HTML URLs are collected only for source-specific
+exact extraction; generic HTML is not used to fabricate exact event/statistics.
 
 ---
 
@@ -166,6 +175,7 @@ backend/frontend/         — Vanilla HTML/CSS/JS dashboard
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `FOOTBALL_DATA_API_KEY` | football-data.org API key | None |
+| `API_FOOTBALL_KEY` | API-Football v3 key for exact-source ingestion | None |
 | `BETIKA_BASE_URL` | Override Betika endpoint | `https://api.betika.com` |
 | `PREDICTBET_API_KEY` | Optional shared API-key middleware | None |
 | `PREDICTBET_RELEASE_SIGNING_KEY` | HMAC key for signed release evidence | None |

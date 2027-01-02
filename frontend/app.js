@@ -1379,7 +1379,204 @@ $('#tabQuantIntel').addEventListener('click', () => activateMainTab('tabQuantInt
 $('#tabGlobalScan').addEventListener('click', () => activateMainTab('tabGlobalScan', 'viewGlobalScan', false));
 $('#tabArbLab').addEventListener('click', () => activateMainTab('tabArbLab', 'viewArbLab', false));
 $('#tabBacktest').addEventListener('click', () => activateMainTab('tabBacktest', 'viewBacktest', false));
+$('#tabMarketGuide').addEventListener('click', () => {
+    activateMainTab('tabMarketGuide', 'viewMarketGuide', false);
+    loadMarketCatalog();
+});
 $('#tabMatchAnalyzer').addEventListener('click', () => activateMainTab('tabMatchAnalyzer', 'viewMatchAnalyzer', true));
+
+let marketCatalog = [];
+
+async function loadMarketCatalog() {
+    const output = $('#marketCatalogOutput');
+    if (!output) return;
+    if (marketCatalog.length) {
+        renderMarketCatalog();
+        return;
+    }
+    output.innerHTML = '<div class="empty-state">Loading complete market catalog...</div>';
+    try {
+        const response = await fetch('/api/markets/catalog');
+        if (!response.ok) throw new Error('Market catalog failed');
+        const data = await response.json();
+        marketCatalog = data.markets || [];
+        const categorySelect = $('#marketCategory');
+        const categories = [...new Set(marketCatalog.map(item => item.category))].sort();
+        categorySelect.innerHTML = '<option value="">All categories</option>' +
+            categories.map(category => `<option value="${escapeHtml(category)}">${escapeHtml(category)}</option>`).join('');
+        renderMarketCatalog();
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function renderMarketCatalog() {
+    const output = $('#marketCatalogOutput');
+    if (!output) return;
+    const query = ($('#marketSearch').value || '').trim().toLowerCase();
+    const category = $('#marketCategory').value;
+    const filtered = marketCatalog.filter(item =>
+        (!category || item.category === category) &&
+        (!query || `${item.id} ${item.name} ${item.category} ${item.meaning}`.toLowerCase().includes(query))
+    );
+    output.innerHTML = `
+        <div style="font-size:12px;color:var(--text-dim);margin-bottom:8px;">${filtered.length} markets shown</div>
+        <div class="table-scroll">
+            <table class="quant-table">
+                <thead><tr><th>ID</th><th>Category</th><th>Market</th><th>Meaning</th><th>Source</th></tr></thead>
+                <tbody>${filtered.map(item => `
+                    <tr>
+                        <td><code>${escapeHtml(item.id)}</code></td>
+                        <td>${escapeHtml(item.category)}</td>
+                        <td><b>${escapeHtml(item.name)}</b></td>
+                        <td>${escapeHtml(item.meaning)}</td>
+                        <td>${escapeHtml(item.source)}</td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>`;
+}
+
+if ($('#marketSearch')) $('#marketSearch').addEventListener('input', renderMarketCatalog);
+if ($('#marketCategory')) $('#marketCategory').addEventListener('change', renderMarketCatalog);
+
+$('#btnCalculateMarkets').addEventListener('click', async () => {
+    const output = $('#marketProbabilityOutput');
+    output.innerHTML = '<div class="empty-state">Calculating...</div>';
+    try {
+        let exactSourceData = {};
+        const exactText = $('#marketExactSources').value.trim();
+        if (exactText) exactSourceData = JSON.parse(exactText);
+        const response = await fetch('/api/markets/probabilities', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                expected_home_goals: Number($('#marketExpectedHome').value),
+                expected_away_goals: Number($('#marketExpectedAway').value),
+                exact_source_data: exactSourceData,
+            }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        const probabilities = data.probabilities || {};
+        const unavailable = data.unavailable || {};
+        const rows = Object.entries(probabilities).sort(([a], [b]) => a.localeCompare(b));
+        output.innerHTML = `
+            <div style="font-size:12px;color:var(--text-dim);margin-bottom:8px;">
+                Status: ${escapeHtml(data.status)} · ${rows.length} probabilities · exact-source policy enforced
+            </div>
+            ${Object.keys(unavailable).length ? `<div style="color:var(--amber);font-size:12px;margin-bottom:8px;">Unavailable exact sources: ${escapeHtml(Object.keys(unavailable).join(', '))}</div>` : ''}
+            <div class="table-scroll">
+                <table class="quant-table">
+                    <thead><tr><th>Market ID</th><th>Probability</th></tr></thead>
+                    <tbody>${rows.map(([id, probability]) => `
+                        <tr><td><code>${escapeHtml(id)}</code></td><td>${(Number(probability) * 100).toFixed(2)}%</td></tr>`).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+    }
+});
+
+$('#btnIngestExactSources').addEventListener('click', async () => {
+    const output = $('#marketProbabilityOutput');
+    output.innerHTML = '<div class="empty-state">Ingesting exact API-Football source data...</div>';
+    try {
+        const response = await fetch('/api/markets/ingest-exact', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                home_team: $('#exactIngestHome').value.trim(),
+                away_team: $('#exactIngestAway').value.trim(),
+                season: Number($('#exactIngestSeason').value),
+                last: Number($('#exactIngestLast').value),
+            }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        $('#marketExactSources').value = JSON.stringify(data.exact_source_data || {}, null, 2);
+        output.innerHTML = `
+            <div style="color:var(--pos);font-weight:700;">Exact external ingestion complete</div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">
+                Source: ${escapeHtml(data.source || '')} · ${escapeHtml(data.source_provenance || '')} ·
+                Fixtures: ${data.fixtures_ingested || 0}
+            </div>
+            <div style="font-size:12px;margin-top:6px;">Exact source JSON populated. Click "Calculate all supported markets" to apply it.</div>`;
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">Exact ingestion failed: ${escapeHtml(e.message)}</div>`;
+    }
+});
+
+$('#btnIngestPublicExactSources').addEventListener('click', async () => {
+    const output = $('#marketProbabilityOutput');
+    output.innerHTML = '<div class="empty-state">Ingesting no-key public exact sources...</div>';
+    try {
+        const matchIds = $('#publicMatchIds').value.split(',').map(v => Number(v.trim())).filter(v => v > 0);
+        const urls = $('#publicExactUrls').value.split(',').map(v => v.trim()).filter(Boolean);
+        const response = await fetch('/api/markets/ingest-public-exact', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                home_team: $('#exactIngestHome').value.trim(),
+                away_team: $('#exactIngestAway').value.trim(),
+                season: Number($('#exactIngestSeason').value),
+                last_pages: Number($('#exactIngestLast').value),
+                match_ids: matchIds,
+                urls,
+            }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        if (data.status === 'success') {
+            $('#marketExactSources').value = JSON.stringify(data.exact_source_data || {}, null, 2);
+            output.innerHTML = `
+                <div style="color:var(--pos);font-weight:700;">No-key public exact ingestion complete</div>
+                <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">
+                    Source: ${escapeHtml(data.source || '')} · ${escapeHtml(data.source_provenance || '')} ·
+                    Fixtures: ${data.fixtures_ingested || 0}
+                </div>`;
+        } else {
+            output.innerHTML = `
+                <div style="color:var(--amber);font-weight:700;">No exact no-key source produced exact records</div>
+                <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">${escapeHtml(data.reason || '')}</div>`;
+        }
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">No-key ingestion failed: ${escapeHtml(e.message)}</div>`;
+    }
+});
+
+$('#btnRecommendMarket').addEventListener('click', async () => {
+    const output = $('#marketRecommendationOutput');
+    output.innerHTML = '<div class="empty-state">Evaluating...</div>';
+    try {
+        let exactSourceData = {};
+        const exactText = $('#marketRecommendSources').value.trim();
+        if (exactText) exactSourceData = JSON.parse(exactText);
+        const response = await fetch('/api/markets/recommend', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                market_id: $('#marketRecommendId').value.trim(),
+                probability: Number($('#marketRecommendProb').value),
+                odds: Number($('#marketRecommendOdds').value),
+                confidence: 50,
+                data_grade: $('#marketRecommendGrade').value,
+                exact_source_data: exactSourceData,
+            }),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        const recommendation = data.recommendation || {};
+        output.innerHTML = `
+            <div style="font-size:16px;font-weight:700;">${escapeHtml(data.market_id || 'Market')} — ${escapeHtml(recommendation.status || 'NO_BET')} · Source: ${escapeHtml(data.source || 'score_matrix')}</div>
+            <div style="margin-top:8px;">Tier: <b>${escapeHtml(recommendation.tier || 'NO_BET')}</b> · Stake: <b>${Number(recommendation.stake_pct || 0).toFixed(2)}%</b></div>
+            <div style="margin-top:6px;color:var(--text-dim);">Edge: ${(Number(recommendation.edge_pct || 0)).toFixed(2)}% · EV: ${(Number(recommendation.ev_pct || 0)).toFixed(2)}% · Fair probability: ${(Number(recommendation.fair_probability || 0) * 100).toFixed(2)}%</div>
+            <div style="margin-top:6px;">${escapeHtml(recommendation.reason || recommendation.stake_note || '')}</div>`;
+    } catch (e) {
+        output.innerHTML = `<div class="empty-state" style="color:var(--red)">Failed: ${escapeHtml(e.message)}</div>`;
+    }
+});
 
 // Hide topbar actions on load since Predictions Feed is default
 // (handled purely via CSS now — see .topbar-actions default state)

@@ -154,6 +154,111 @@ def _canonical_contract(model: Any, odds_home: float, odds_draw: float, odds_awa
     )
 
 
+@app.get("/api/markets/catalog")
+def markets_catalog():
+    if __package__:
+        from .market_catalog import catalog, source_requirements
+    else:
+        from market_catalog import catalog, source_requirements
+    return {"status": "success", "markets": catalog(), "source_requirements": source_requirements()}
+
+
+@app.post("/api/markets/probabilities")
+def markets_probabilities(payload: Dict[str, Any] = Body(...)):
+    if __package__:
+        from .market_probability import market_probabilities
+    else:
+        from market_probability import market_probabilities
+    expected_home = float(payload.get("expected_home_goals", 0))
+    expected_away = float(payload.get("expected_away_goals", 0))
+    if expected_home <= 0 or expected_away <= 0:
+        raise HTTPException(status_code=422, detail="expected_home_goals and expected_away_goals must be positive")
+    return {"status": "success", **market_probabilities(
+        expected_home,
+        expected_away,
+        payload.get("exact_source_data", {}),
+        int(payload.get("max_goals", 10)),
+    )}
+
+
+@app.post("/api/markets/recommend")
+def markets_recommend(payload: Dict[str, Any] = Body(...)):
+    if __package__:
+        from .market_probability import recommend_market
+    else:
+        from market_probability import recommend_market
+    probability = float(payload.get("probability", 0))
+    odds = float(payload.get("odds", 0))
+    market_id = str(payload.get("market_id", ""))
+    if __package__:
+        from .market_catalog import catalog
+    else:
+        from market_catalog import catalog
+    market = next((item for item in catalog() if item["id"] == market_id), None)
+    if market is None:
+        raise HTTPException(status_code=422, detail="Unknown market_id")
+    exact_source_data = payload.get("exact_source_data", {})
+    source = market["source"]
+    if source != "score_matrix":
+        source_record = exact_source_data.get(source) if isinstance(exact_source_data, dict) else None
+        if not isinstance(source_record, dict) or not source_record.get("source_provenance"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Exact source provenance required for {source}",
+            )
+    return {"status": "success", "market_id": market_id, "source": source, "recommendation": recommend_market(
+        probability,
+        odds,
+        int(payload.get("confidence", 50)),
+        str(payload.get("data_grade", "B")),
+    )}
+
+
+@app.post("/api/markets/ingest-exact")
+def markets_ingest_exact(payload: Dict[str, Any] = Body(...)):
+    """Automatically ingest exact half-time, goal sequence, corners, and cards."""
+    if __package__:
+        from .exact_source_ingestion import ingest_exact_sources, ExactSourceIngestionError
+    else:
+        from exact_source_ingestion import ingest_exact_sources, ExactSourceIngestionError
+    try:
+        return ingest_exact_sources(
+            str(payload.get("home_team", "")),
+            str(payload.get("away_team", "")),
+            int(payload.get("season", 0)),
+            int(payload.get("last", 10)),
+        )
+    except ExactSourceIngestionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        SOURCE_STATUS.record_failure("exact_source_ingestion", exc)
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/markets/ingest-public-exact")
+def markets_ingest_public_exact(payload: Dict[str, Any] = Body(...)):
+    """No-key exact ingestion chain: Sofascore, FotMob, public HTML."""
+    if __package__:
+        from .public_exact_source_ingestion import ingest_public_exact_sources, PublicExactSourceError
+    else:
+        from public_exact_source_ingestion import ingest_public_exact_sources, PublicExactSourceError
+    try:
+        return ingest_public_exact_sources(
+            str(payload.get("home_team", "")),
+            str(payload.get("away_team", "")),
+            int(payload.get("season", 0)),
+            int(payload.get("last_pages", 10)),
+            payload.get("match_ids", []),
+            payload.get("urls", []),
+        )
+    except PublicExactSourceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @app.middleware("http")
 async def _api_key_guard(request: Request, call_next):
     """Enforce optional API-key auth when PREDICTBET_API_KEY is configured."""

@@ -184,7 +184,8 @@ class TestCompleteMarketEndpoints:
         monkeypatch.setattr(
             public_exact_source_ingestion,
             "force_public_exact_sources",
-            lambda home, away, season, last_pages=10, match_ids=None, urls=None: {
+            lambda home, away, season, last_pages=10, match_ids=None, urls=None,
+                   include_json_urls=True: {
                 "status": "success",
                 "source": "forced-no-key-public-chain",
                 "sources_succeeded": ["sofascore-public-json"],
